@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=DJX
+GenericName=DJ Mixer
+Comment=Offline DJ playlist and transition mixer
+Exec=@EXEC@
+Icon=dev.djx.djx
+Terminal=false
+Categories=AudioVideo;Audio;Music;Mixer;
+StartupWMClass=dev.djx.djx

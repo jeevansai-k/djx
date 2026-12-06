@@ -1,0 +1,60 @@
+[package]
+name = "djx_core"
+version = "0.1.0"
+edition = "2021"
+description = "DJX core engine: decoding, analysis, harmonic sequencing, real-time mixing and export"
+license = "MIT"
+rust-version = "1.89"
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+flutter_rust_bridge = "=2.13.0"
+symphonia = { version = "0.6.1", features = ["all"] }
+ogg = "0.9"
+audiopus = "0.3.0-rc.0"
+lofty = "0.26"
+rustfft = "6.4"
+rusqlite = { version = "0.43", features = ["bundled"] }
+hound = "3.5"
+flacenc = "0.5"
+rayon = "1.12"
+walkdir = "2.5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rtrb = "0.4"
+crossbeam-channel = "0.5"
+anyhow = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+
+# PulseAudio (pure-Rust protocol client) gives native routing to PipeWire/PulseAudio servers on
+# Linux, with ALSA as fallback. Other targets use their default backends (AAudio, WASAPI, CoreAudio).
+[target.'cfg(target_os = "linux")'.dependencies]
+cpal = { version = "0.18", features = ["pulseaudio"] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+cpal = "0.18"
+
+# Android: hand the JavaVM + application Context to ndk-context for cpal's AAudio backend.
+[target.'cfg(target_os = "android")'.dependencies]
+jni-sys = "0.3"
+ndk-context = "0.1"
+
+[dev-dependencies]
+tempfile = "3"
+
+# DSP code is unusable unoptimised (real-time audio would underrun), so debug builds optimise too.
+[profile.dev]
+opt-level = 2
+debug = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }

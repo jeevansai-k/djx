@@ -1,0 +1,231 @@
+import 'dart:typed_data';
+
+import 'package:djx/models/mix_models.dart';
+import 'package:djx/src/rust/api.dart';
+import 'package:djx/theme/djx_theme.dart';
+import 'package:djx/widgets/automation_curve_layer.dart';
+import 'package:djx/widgets/preset_selector_bar.dart';
+import 'package:djx/widgets/stacked_waveform_painter.dart';
+import 'package:djx/widgets/transition_badge.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+CurveNode n(double x, double y, [bool step = false]) => CurveNode(x: x, y: y, step: step);
+
+TransitionDraft draft() => TransitionDraft.fromSpec(
+  TransitionSpec(
+    bars: 8,
+    preset: TransitionPreset.auto,
+    incomingOffsetBeats: 0,
+    outgoing: DeckCurves(volume: [n(0, 1), n(1, 0)], eq: [n(0, 1), n(1, 1)], fx: [n(0, 0.5), n(1, 0.5)]),
+    incoming: DeckCurves(volume: [n(0, 0), n(1, 1)], eq: [n(0, 1), n(1, 1)], fx: [n(0, 0.5), n(1, 0.5)]),
+  ),
+);
+
+Widget host(Widget child, {Size size = const Size(800, 400)}) => MaterialApp(
+  theme: buildDjxTheme(),
+  home: Scaffold(
+    body: Center(
+      child: SizedBox.fromSize(size: size, child: child),
+    ),
+  ),
+);
+
+WaveformData wave() {
+  final len = 150 * 60;
+  return WaveformData(
+    trackId: 1,
+    peaksPerSecond: 150,
+    low: Uint8List.fromList(List.generate(len, (i) => (i * 7) % 255)),
+    mid: Uint8List.fromList(List.generate(len, (i) => (i * 3) % 200)),
+    high: Uint8List.fromList(List.generate(len, (i) => (i * 5) % 120)),
+    beats: Float64List.fromList(List.generate(120, (i) => i * 0.5)),
+    downbeats: Float64List.fromList(List.generate(30, (i) => i * 2.0)),
+    durationSecs: 60,
+    bpm: 120,
+    beatPeriod: 0.5,
+    firstBeat: 0,
+  );
+}
+
+void main() {
+  testWidgets('preset bar highlights the selection and reports taps', (tester) async {
+    TransitionPreset? tapped;
+    await tester.pumpWidget(
+      host(
+        PresetSelectorBar(selected: TransitionPreset.custom, onSelected: (p) => tapped = p),
+        size: const Size(600, 120),
+      ),
+    );
+    expect(find.text('Presets'), findsOneWidget);
+    for (final label in ['Custom', '✦ Auto', 'Fade', 'Rise']) {
+      expect(find.text(label), findsOneWidget);
+    }
+    final customText = tester.widget<Text>(find.text('Custom'));
+    expect(customText.style?.color, DjxColors.background);
+    expect(customText.style?.fontWeight, FontWeight.w800);
+    await tester.tap(find.text('Rise'));
+    expect(tapped, TransitionPreset.rise);
+  });
+
+  testWidgets('transition badge shows bars and preset and is tappable', (tester) async {
+    var taps = 0;
+    await tester.pumpWidget(
+      host(
+        TransitionBadge(bars: 8, preset: TransitionPreset.auto, keyScore: 90, onTap: () => taps++),
+        size: const Size(400, 40),
+      ),
+    );
+    expect(find.text('8 bars • Auto'), findsOneWidget);
+    await tester.tap(find.text('8 bars • Auto'));
+    expect(taps, 1);
+  });
+
+  testWidgets('camelot badge renders its code', (tester) async {
+    await tester.pumpWidget(host(const CamelotBadge('3B'), size: const Size(100, 40)));
+    expect(find.text('3B'), findsOneWidget);
+  });
+
+  test('viewport maps beats and pixels both ways', () {
+    final vp = EditorViewport.forOverlap(32);
+    expect(vp.beatStart, -4);
+    expect(vp.beatEnd, 36);
+    expect(vp.xToBeat(vp.beatToX(12.5, 800), 800), closeTo(12.5, 1e-9));
+    final fine = EditorViewport.forOverlap(32, fine: true);
+    expect(fine.beatToX(0, 800), 0);
+    expect(fine.beatToX(32, 800), 800);
+  });
+
+  testWidgets('waveform and playhead painters render real data', (tester) async {
+    final beat = ValueNotifier<double>(3);
+    final vp = EditorViewport.forOverlap(32);
+    await tester.pumpWidget(
+      host(
+        Stack(
+          children: [
+            Positioned.fill(
+              child: CustomPaint(
+                painter: StackedWaveformPainter(
+                  viewport: vp,
+                  beats: 32,
+                  outgoing: WaveformLane(data: wave(), cueSecs: 20, secsPerBeat: 0.5),
+                  incoming: WaveformLane(data: wave(), cueSecs: 0.2, secsPerBeat: 0.5),
+                ),
+              ),
+            ),
+            Positioned.fill(
+              child: CustomPaint(
+                painter: PlayheadPainter(beat: beat, viewport: vp),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    beat.value = 10;
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+  });
+
+  group('automation curve layer', () {
+    const size = Size(800, 400);
+    final vp = EditorViewport.forOverlap(32, fine: true);
+
+    Future<({TransitionDraft draft, List<double> seeks, List<int> slips})> pump(
+      WidgetTester tester, {
+      bool stepMode = false,
+    }) async {
+      final d = draft();
+      final seeks = <double>[];
+      final slips = <int>[];
+      await tester.pumpWidget(
+        host(
+          StatefulBuilder(
+            builder: (context, setState) {
+              return AutomationCurveLayer(
+                draft: d,
+                revision: 0,
+                viewport: vp,
+                focus: CurveFocus.volume,
+                snapToGrid: true,
+                stepMode: stepMode,
+                fineMode: false,
+                onCurvesChanged: () {},
+                onCurvesCommitted: () {},
+                onSeek: seeks.add,
+                onSlip: (o) {
+                  slips.add(o);
+                  d.offsetBeats = o;
+                },
+                onSlipEnd: () {},
+              );
+            },
+          ),
+          size: size,
+        ),
+      );
+      return (draft: d, seeks: seeks, slips: slips);
+    }
+
+    Offset origin(WidgetTester tester) => tester.getTopLeft(find.byType(AutomationCurveLayer));
+
+    testWidgets('tapping a curve segment inserts a beat-snapped node', (tester) async {
+      final r = await pump(tester);
+      final g = CurveGeometry(draft: r.draft, viewport: vp, size: size, focus: CurveFocus.volume);
+      // Outgoing volume ramps 1 -> 0; tap on the line at ~beat 8.2.
+      final x = vp.beatToX(8.2, size.width);
+      final y = g.layout.topLane.top + (1 - (1 - 8.2 / 32)) * g.layout.topLane.height;
+      await tester.tapAt(origin(tester) + Offset(x, y));
+      await tester.pump();
+      final nodes = r.draft.nodes(DeckSide.outgoing, CurveLane.volume);
+      expect(nodes.length, 3);
+      expect(nodes[1].x * 32, closeTo(8, 1e-9), reason: 'snapped to beat 8');
+      expect(r.draft.preset, TransitionPreset.custom);
+    });
+
+    testWidgets('dragging a node moves it', (tester) async {
+      final r = await pump(tester);
+      r.draft.insertNode(DeckSide.incoming, CurveLane.volume, 0.5);
+      await tester.pump();
+      final g = CurveGeometry(draft: r.draft, viewport: vp, size: size, focus: CurveFocus.volume);
+      final start = g.nodeOffset(DeckSide.incoming, r.draft.nodes(DeckSide.incoming, CurveLane.volume)[1]);
+      await tester.dragFrom(origin(tester) + start, const Offset(0, 40));
+      await tester.pump();
+      final moved = r.draft.nodes(DeckSide.incoming, CurveLane.volume)[1];
+      expect(moved.y, lessThan(0.5));
+      expect(moved.x, closeTo(0.5, 1e-9));
+    });
+
+    testWidgets('step mode toggles a segment instead of inserting', (tester) async {
+      final r = await pump(tester, stepMode: true);
+      final g = CurveGeometry(draft: r.draft, viewport: vp, size: size, focus: CurveFocus.volume);
+      final x = vp.beatToX(16, size.width);
+      final y = g.layout.topLane.top + 0.5 * g.layout.topLane.height;
+      await tester.tapAt(origin(tester) + Offset(x, y));
+      await tester.pump();
+      final nodes = r.draft.nodes(DeckSide.outgoing, CurveLane.volume);
+      expect(nodes.length, 2);
+      expect(nodes.first.step, isTrue);
+    });
+
+    testWidgets('dragging the incoming waveform slips it by whole beats', (tester) async {
+      final r = await pump(tester);
+      final g = CurveGeometry(draft: r.draft, viewport: vp, size: size, focus: CurveFocus.volume);
+      // Start away from the curve line, inside the bottom lane.
+      final start = Offset(vp.beatToX(2, size.width), g.layout.bottomLane.top + 6);
+      final pxPerBeat = vp.pxPerBeat(size.width);
+      await tester.dragFrom(origin(tester) + start, Offset(pxPerBeat * 3 + 2, 0));
+      await tester.pump();
+      expect(r.slips, isNotEmpty);
+      expect(r.slips.last, 3);
+    });
+
+    testWidgets('tapping empty space seeks', (tester) async {
+      final r = await pump(tester);
+      final g = CurveGeometry(draft: r.draft, viewport: vp, size: size, focus: CurveFocus.volume);
+      await tester.tapAt(origin(tester) + Offset(vp.beatToX(20, size.width), g.layout.gapCenterY));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(r.seeks.single, closeTo(20, 0.1));
+    });
+  });
+}

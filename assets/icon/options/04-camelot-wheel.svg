@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 100 100">
+<rect width="100" height="100" fill="#0A0B0D"/>
+<circle cx="50" cy="50" r="28" fill="none" stroke="#22C55E" stroke-opacity="1" stroke-width="11" stroke-dasharray="12.46 175.93" transform="rotate(-105 50 50)"/>
+<circle cx="50" cy="50" r="28" fill="none" stroke="#10B981" stroke-opacity="1" stroke-width="11" stroke-dasharray="12.46 175.93" transform="rotate(-75 50 50)"/>
+<circle cx="50" cy="50" r="28" fill="none" stroke="#14B8A6" stroke-opacity="0.32" stroke-width="11" stroke-dasharray="12.46 175.93" transform="rotate(-45 50 50)"/>
+<circle cx="50" cy="50" r="28" fill="none" stroke="#06B6D4" stroke-opacity="0.32" stroke-width="11" stroke-dasharray="12.46 175.93" transform="rotate(-15 50 50)"/>
+<circle cx="50" cy="50" r="28" fill="none" stroke="#0EA5E9" stroke-opacity="0.32" stroke-width="11" stroke-dasharray="12.46 175.93" transform="rotate(15 50 50)"/>
+<circle cx="50" cy="50" r="28" fill="none" stroke="#3B82F6" stroke-opacity="0.32" stroke-width="11" stroke-dasharray="12.46 175.93" transform="rotate(45 50 50)"/>
+<circle cx="50" cy="50" r="28" fill="none" stroke="#6366F1" stroke-opacity="0.32" stroke-width="11" stroke-dasharray="12.46 175.93" transform="rotate(75 50 50)"/>
+<circle cx="50" cy="50" r="28" fill="none" stroke="#8B5CF6" stroke-opacity="0.32" stroke-width="11" stroke-dasharray="12.46 175.93" transform="rotate(105 50 50)"/>
+<circle cx="50" cy="50" r="28" fill="none" stroke="#D946EF" stroke-opacity="0.32" stroke-width="11" stroke-dasharray="12.46 175.93" transform="rotate(135 50 50)"/>
+<circle cx="50" cy="50" r="28" fill="none" stroke="#EC4899" stroke-opacity="0.32" stroke-width="11" stroke-dasharray="12.46 175.93" transform="rotate(165 50 50)"/>
+<circle cx="50" cy="50" r="28" fill="none" stroke="#F97316" stroke-opacity="0.32" stroke-width="11" stroke-dasharray="12.46 175.93" transform="rotate(195 50 50)"/>
+<circle cx="50" cy="50" r="28" fill="none" stroke="#EAB308" stroke-opacity="1" stroke-width="11" stroke-dasharray="12.46 175.93" transform="rotate(225 50 50)"/>
+<path d="M45.5 41.5 L59 50 L45.5 58.5 Z" fill="#F8FAFC" stroke="#F8FAFC" stroke-width="2" stroke-linejoin="round"/>
+</svg>
