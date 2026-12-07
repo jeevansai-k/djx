@@ -7,7 +7,7 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `analyze_one`, `analyze_pending`, `build_playlist_plan`, `collect_audio_files`, `engine`, `existing_engine`, `file_stamp`, `invalidate_profile`, `pair_rows`, `plan_track_in`, `plan_track`, `playback_state`, `playlist_artwork`, `playlist_detail`, `playlist_info`, `playlist_rows`, `profile`, `sink_emitter`, `spec_for`, `state`, `timing_in`, `timing`, `track_info`, `transition_view`, `trim_for`, `with_db`
+// These functions are ignored because they are not marked as `pub`: `analyze_one`, `analyze_pending`, `build_playlist_plan`, `collect_audio_files`, `engine`, `ensure_vocals`, `existing_engine`, `file_stamp`, `invalidate_profile`, `pair_rows`, `plan_track_in`, `plan_track`, `playback_state`, `playlist_artwork`, `playlist_detail`, `playlist_info`, `playlist_rows`, `profile`, `sink_emitter`, `spec_for`, `state`, `timing_in`, `timing`, `track_info`, `transition_view`, `trim_for`, `vocals`, `with_db`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `AppState`, `AuditionContext`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
@@ -105,12 +105,14 @@ TransitionSpec buildPreset({
   required TransitionPreset preset,
   required int bars,
   required int incomingOffsetBeats,
+  PlatformInt64? outCueBeat,
 }) => RustLib.instance.api.crateApiBuildPreset(
   playlistId: playlistId,
   index: index,
   preset: preset,
   bars: bars,
   incomingOffsetBeats: incomingOffsetBeats,
+  outCueBeat: outCueBeat,
 );
 
 Future<TransitionView> saveTransition({
@@ -173,19 +175,22 @@ Stream<PlaybackState> playbackEvents() => RustLib.instance.api.crateApiPlaybackE
 /// End the current [`playback_events`] stream; the Dart stream completes.
 void stopPlaybackEvents() => RustLib.instance.api.crateApiStopPlaybackEvents();
 
-/// Render the playlist mix offline to 24-bit WAV or FLAC with a .cue sheet next to it.
-/// `sample_rate` 0 means 44.1 kHz.
+/// Render the playlist mix offline to 24-bit WAV/FLAC, MP3 or Opus with a .cue sheet next to it.
+/// `sample_rate` 0 means 44.1 kHz (Opus is always 48 kHz; MP3 is 44.1 or 48 kHz).
+/// `normalize_loudness` renders twice: measure, then write at −14 LUFS (peaks kept ≤ −1 dBTP).
 Stream<ExportEvent> exportMix({
   required PlatformInt64 playlistId,
   required String outputPath,
   required ExportFormat format,
   required int sampleRate,
+  required bool normalizeLoudness,
   required ExportMetadata metadata,
 }) => RustLib.instance.api.crateApiExportMix(
   playlistId: playlistId,
   outputPath: outputPath,
   format: format,
   sampleRate: sampleRate,
+  normalizeLoudness: normalizeLoudness,
   metadata: metadata,
 );
 
@@ -276,6 +281,12 @@ class ExportEvent {
   final double durationSecs;
   final String? error;
 
+  /// Integrated loudness of the written file (LUFS), once done.
+  final double? loudnessLufs;
+
+  /// Gain applied by loudness normalising (dB).
+  final double gainDb;
+
   const ExportEvent({
     required this.progress,
     required this.done,
@@ -283,6 +294,8 @@ class ExportEvent {
     this.cuePath,
     required this.durationSecs,
     this.error,
+    this.loudnessLufs,
+    required this.gainDb,
   });
 
   @override
@@ -292,7 +305,9 @@ class ExportEvent {
       audioPath.hashCode ^
       cuePath.hashCode ^
       durationSecs.hashCode ^
-      error.hashCode;
+      error.hashCode ^
+      loudnessLufs.hashCode ^
+      gainDb.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -304,10 +319,24 @@ class ExportEvent {
           audioPath == other.audioPath &&
           cuePath == other.cuePath &&
           durationSecs == other.durationSecs &&
-          error == other.error;
+          error == other.error &&
+          loudnessLufs == other.loudnessLufs &&
+          gainDb == other.gainDb;
 }
 
-enum ExportFormat { wav, flac }
+enum ExportFormat {
+  /// 24-bit WAV.
+  wav,
+
+  /// 24-bit FLAC.
+  flac,
+
+  /// MP3, 320 kbps.
+  mp3,
+
+  /// Ogg Opus, 160 kbps, 48 kHz.
+  opus,
+}
 
 /// Optional tags for an exported mix. The DJX credit line is always added under the comment.
 class ExportMetadata {
@@ -702,17 +731,26 @@ class TransitionSpec {
   final DeckCurves outgoing;
   final DeckCurves incoming;
 
+  /// Outgoing cue (beat index in the outgoing track) chosen by hand; `None` lets Auto place it.
+  final PlatformInt64? outCueBeat;
+
   const TransitionSpec({
     required this.bars,
     required this.preset,
     required this.incomingOffsetBeats,
     required this.outgoing,
     required this.incoming,
+    this.outCueBeat,
   });
 
   @override
   int get hashCode =>
-      bars.hashCode ^ preset.hashCode ^ incomingOffsetBeats.hashCode ^ outgoing.hashCode ^ incoming.hashCode;
+      bars.hashCode ^
+      preset.hashCode ^
+      incomingOffsetBeats.hashCode ^
+      outgoing.hashCode ^
+      incoming.hashCode ^
+      outCueBeat.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -723,7 +761,8 @@ class TransitionSpec {
           preset == other.preset &&
           incomingOffsetBeats == other.incomingOffsetBeats &&
           outgoing == other.outgoing &&
-          incoming == other.incoming;
+          incoming == other.incoming &&
+          outCueBeat == other.outCueBeat;
 }
 
 class TransitionSummary {
@@ -813,6 +852,34 @@ class TransitionView {
   /// The outgoing track is mixed out where its outro starts.
   final bool outroCue;
 
+  /// Outgoing cue in use (beat index in the outgoing track), where Auto would put it, and
+  /// whether it was placed by hand.
+  final PlatformInt64 outCueBeat;
+  final PlatformInt64 autoOutCueBeat;
+  final bool outCueFixed;
+
+  /// Range a hand-placed outgoing cue may take (beat indices; the overlap must fit).
+  final PlatformInt64 outCueMinBeat;
+  final PlatformInt64 outCueMaxBeat;
+
+  /// Outgoing beat grid, for placing the cue: beat `i` is at `first_beat + i * beat period`;
+  /// bars start at `out_downbeat_phase + 4k`.
+  final double outFirstBeat;
+  final int outDownbeatPhase;
+
+  /// Outgoing phrase grid (bars from the first downbeat): length 0 when none was found.
+  final int outPhraseBars;
+  final int outPhraseOffset;
+
+  /// Both tracks have vocal data.
+  final bool vocalChecked;
+
+  /// Bars of the overlap in which both tracks sing.
+  final int vocalClashBars;
+
+  /// Auto moved the cue points to keep the vocals apart.
+  final bool vocalAvoided;
+
   const TransitionView({
     required this.playlistId,
     required this.index,
@@ -832,6 +899,18 @@ class TransitionView {
     required this.phraseCues,
     required this.phraseBeats,
     required this.outroCue,
+    required this.outCueBeat,
+    required this.autoOutCueBeat,
+    required this.outCueFixed,
+    required this.outCueMinBeat,
+    required this.outCueMaxBeat,
+    required this.outFirstBeat,
+    required this.outDownbeatPhase,
+    required this.outPhraseBars,
+    required this.outPhraseOffset,
+    required this.vocalChecked,
+    required this.vocalClashBars,
+    required this.vocalAvoided,
   });
 
   @override
@@ -853,7 +932,19 @@ class TransitionView {
       keyScore.hashCode ^
       phraseCues.hashCode ^
       phraseBeats.hashCode ^
-      outroCue.hashCode;
+      outroCue.hashCode ^
+      outCueBeat.hashCode ^
+      autoOutCueBeat.hashCode ^
+      outCueFixed.hashCode ^
+      outCueMinBeat.hashCode ^
+      outCueMaxBeat.hashCode ^
+      outFirstBeat.hashCode ^
+      outDownbeatPhase.hashCode ^
+      outPhraseBars.hashCode ^
+      outPhraseOffset.hashCode ^
+      vocalChecked.hashCode ^
+      vocalClashBars.hashCode ^
+      vocalAvoided.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -877,7 +968,19 @@ class TransitionView {
           keyScore == other.keyScore &&
           phraseCues == other.phraseCues &&
           phraseBeats == other.phraseBeats &&
-          outroCue == other.outroCue;
+          outroCue == other.outroCue &&
+          outCueBeat == other.outCueBeat &&
+          autoOutCueBeat == other.autoOutCueBeat &&
+          outCueFixed == other.outCueFixed &&
+          outCueMinBeat == other.outCueMinBeat &&
+          outCueMaxBeat == other.outCueMaxBeat &&
+          outFirstBeat == other.outFirstBeat &&
+          outDownbeatPhase == other.outDownbeatPhase &&
+          outPhraseBars == other.outPhraseBars &&
+          outPhraseOffset == other.outPhraseOffset &&
+          vocalChecked == other.vocalChecked &&
+          vocalClashBars == other.vocalClashBars &&
+          vocalAvoided == other.vocalAvoided;
 }
 
 /// Trim of one playlist entry (`trimmed == false` means the whole song plays).
@@ -914,6 +1017,10 @@ class WaveformData {
   final double beatPeriod;
   final double firstBeat;
 
+  /// Vocal / lead presence 0..255 at `vocal_rate` values per second (empty until known).
+  final Uint8List vocal;
+  final double vocalRate;
+
   const WaveformData({
     required this.trackId,
     required this.peaksPerSecond,
@@ -926,6 +1033,8 @@ class WaveformData {
     required this.bpm,
     required this.beatPeriod,
     required this.firstBeat,
+    required this.vocal,
+    required this.vocalRate,
   });
 
   @override
@@ -940,7 +1049,9 @@ class WaveformData {
       durationSecs.hashCode ^
       bpm.hashCode ^
       beatPeriod.hashCode ^
-      firstBeat.hashCode;
+      firstBeat.hashCode ^
+      vocal.hashCode ^
+      vocalRate.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -957,5 +1068,7 @@ class WaveformData {
           durationSecs == other.durationSecs &&
           bpm == other.bpm &&
           beatPeriod == other.beatPeriod &&
-          firstBeat == other.firstBeat;
+          firstBeat == other.firstBeat &&
+          vocal == other.vocal &&
+          vocalRate == other.vocalRate;
 }

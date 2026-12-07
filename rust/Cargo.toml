@@ -27,6 +27,10 @@ rtrb = "0.4"
 crossbeam-channel = "0.5"
 anyhow = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+# MP3 export (LAME, LGPL: built from source and linked into the app).
+mp3lame-encoder = "0.3"
+# EBU R128 / ITU BS.1770 loudness for normalised exports.
+ebur128 = "0.1"
 
 # PulseAudio (pure-Rust protocol client) gives native routing to PipeWire/PulseAudio servers on
 # Linux, with ALSA as fallback. Other targets use their default backends (AAudio, WASAPI, CoreAudio).

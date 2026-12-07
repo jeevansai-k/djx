@@ -5,6 +5,7 @@ import 'package:djx/screens/transition_editor_screen.dart';
 import 'package:djx/src/rust/api.dart';
 import 'package:djx/theme/djx_theme.dart';
 import 'package:djx/widgets/automation_curve_layer.dart';
+import 'package:djx/widgets/mix_out_overview.dart';
 import 'package:djx/widgets/preset_selector_bar.dart';
 import 'package:djx/widgets/stacked_waveform_painter.dart';
 import 'package:djx/widgets/transition_badge.dart';
@@ -48,6 +49,8 @@ WaveformData wave() {
     bpm: 120,
     beatPeriod: 0.5,
     firstBeat: 0,
+    vocal: Uint8List.fromList(List.generate(600, (i) => i >= 300 ? 220 : 0)),
+    vocalRate: 10,
   );
 }
 
@@ -87,6 +90,85 @@ void main() {
   testWidgets('camelot badge renders its code', (tester) async {
     await tester.pumpWidget(host(const CamelotBadge('3B'), size: const Size(100, 40)));
     expect(find.text('3B'), findsOneWidget);
+  });
+
+  group('mix-out', () {
+    // 120 bpm: beat i at 0.1 + i * 0.5 s; downbeat phase 1; phrases of 8 bars from bar 3.
+    const grid = MixOutGrid(
+      firstBeat: 0.1,
+      period: 0.5,
+      downbeatPhase: 1,
+      phraseBars: 8,
+      phraseOffset: 3,
+      minBeat: 0,
+      maxBeat: 100,
+    );
+
+    test('snaps to phrase lines, or to bars without them', () {
+      expect(grid.phraseLines().toList(), [13, 45, 77]);
+      expect(grid.snap(grid.secsOf(40), phrases: true), 45);
+      expect(grid.snap(grid.secsOf(20), phrases: true), 13);
+      expect(grid.snap(grid.secsOf(40), phrases: false), 41, reason: 'nearest downbeat');
+      expect(grid.snap(grid.secsOf(500), phrases: false), 97, reason: 'last downbeat in range');
+      expect(grid.snap(-5, phrases: false), 1, reason: 'first downbeat in range');
+      expect(grid.barOf(13), 4);
+      const plain = MixOutGrid(
+        firstBeat: 0.1,
+        period: 0.5,
+        downbeatPhase: 1,
+        phraseBars: 0,
+        phraseOffset: 0,
+        minBeat: 0,
+        maxBeat: 100,
+      );
+      expect(plain.snap(plain.secsOf(40), phrases: true), 41, reason: 'no phrase grid: bars');
+    });
+
+    testWidgets('dragging the window moves the mix-out along phrase lines', (tester) async {
+      final changes = <int>[];
+      int? committed;
+      var auto = 0;
+      Future<void> pumpStrip({required bool fixed}) => tester.pumpWidget(
+        host(
+          MixOutOverview(
+            wave: wave(),
+            duration: 60,
+            grid: grid,
+            cueBeat: 77,
+            autoBeat: 77,
+            fixed: fixed,
+            overlapBeats: 16,
+            snapToPhrases: true,
+            onChanged: changes.add,
+            onCommit: (b) => committed = b,
+            onAuto: () => auto++,
+          ),
+          size: const Size(600, 80),
+        ),
+      );
+      await pumpStrip(fixed: false);
+      expect(find.textContaining('bar 20 · phrase'), findsOneWidget);
+      expect(find.text('Auto'), findsOneWidget, reason: 'Auto owns the cue');
+      final strip = find.bySemanticsLabel('Mix-out point');
+      final box = tester.getRect(strip);
+      // Grab the window (starts at 38.6 s of 60) and drag left by ~16 s: two phrase lines back.
+      final start = Offset(box.left + 38.6 / 60 * box.width + 6, box.center.dy);
+      await tester.dragFrom(start, Offset(-16 / 60 * box.width, 0));
+      await tester.pump();
+      expect(changes, isNotEmpty);
+      expect(changes.every((b) => [13, 45, 77].contains(b)), isTrue, reason: 'only phrase lines: $changes');
+      expect(committed, 45);
+      await pumpStrip(fixed: true);
+      await tester.tap(find.text('Auto'));
+      expect(auto, 1);
+    });
+  });
+
+  testWidgets('vocal status says whether the voices overlap', (tester) async {
+    await tester.pumpWidget(host(const VocalStatus(clashBars: 0, avoided: true), size: const Size(300, 40)));
+    expect(find.text('Vocals kept apart'), findsOneWidget);
+    await tester.pumpWidget(host(const VocalStatus(clashBars: 2, avoided: false), size: const Size(300, 40)));
+    expect(find.text('Vocals overlap 2 bars'), findsOneWidget);
   });
 
   testWidgets('phrase status follows the slip', (tester) async {

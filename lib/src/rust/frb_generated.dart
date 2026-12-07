@@ -91,6 +91,7 @@ abstract class RustLibApi extends BaseApi {
     required TransitionPreset preset,
     required int bars,
     required int incomingOffsetBeats,
+    PlatformInt64? outCueBeat,
   });
 
   void crateApiCancelExport();
@@ -114,6 +115,7 @@ abstract class RustLibApi extends BaseApi {
     required String outputPath,
     required ExportFormat format,
     required int sampleRate,
+    required bool normalizeLoudness,
     required ExportMetadata metadata,
   });
 
@@ -271,6 +273,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required TransitionPreset preset,
     required int bars,
     required int incomingOffsetBeats,
+    PlatformInt64? outCueBeat,
   }) {
     return handler.executeSync(
       SyncTask(
@@ -281,11 +284,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_transition_preset(preset, serializer);
           sse_encode_u_32(bars, serializer);
           sse_encode_i_32(incomingOffsetBeats, serializer);
+          sse_encode_opt_box_autoadd_i_64(outCueBeat, serializer);
           return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 3)!;
         },
         codec: SseCodec(decodeSuccessData: sse_decode_transition_spec, decodeErrorData: sse_decode_AnyhowException),
         constMeta: kCrateApiBuildPresetConstMeta,
-        argValues: [playlistId, index, preset, bars, incomingOffsetBeats],
+        argValues: [playlistId, index, preset, bars, incomingOffsetBeats, outCueBeat],
         apiImpl: this,
       ),
     );
@@ -293,7 +297,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateApiBuildPresetConstMeta => const TaskConstMeta(
     debugName: "build_preset",
-    argNames: ["playlistId", "index", "preset", "bars", "incomingOffsetBeats"],
+    argNames: ["playlistId", "index", "preset", "bars", "incomingOffsetBeats", "outCueBeat"],
   );
 
   @override
@@ -456,6 +460,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String outputPath,
     required ExportFormat format,
     required int sampleRate,
+    required bool normalizeLoudness,
     required ExportMetadata metadata,
   }) {
     final sink = RustStreamSink<ExportEvent>();
@@ -468,13 +473,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             sse_encode_String(outputPath, serializer);
             sse_encode_export_format(format, serializer);
             sse_encode_u_32(sampleRate, serializer);
+            sse_encode_bool(normalizeLoudness, serializer);
             sse_encode_box_autoadd_export_metadata(metadata, serializer);
             sse_encode_StreamSink_export_event_Sse(sink, serializer);
             pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 12, port: port_);
           },
           codec: SseCodec(decodeSuccessData: sse_decode_unit, decodeErrorData: sse_decode_AnyhowException),
           constMeta: kCrateApiExportMixConstMeta,
-          argValues: [playlistId, outputPath, format, sampleRate, metadata, sink],
+          argValues: [playlistId, outputPath, format, sampleRate, normalizeLoudness, metadata, sink],
           apiImpl: this,
         ),
       ),
@@ -484,7 +490,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateApiExportMixConstMeta => const TaskConstMeta(
     debugName: "export_mix",
-    argNames: ["playlistId", "outputPath", "format", "sampleRate", "metadata", "sink"],
+    argNames: ["playlistId", "outputPath", "format", "sampleRate", "normalizeLoudness", "metadata", "sink"],
   );
 
   @override
@@ -1252,6 +1258,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  double dco_decode_box_autoadd_f_64(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw as double;
+  }
+
+  @protected
+  PlatformInt64 dco_decode_box_autoadd_i_64(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_i_64(raw);
+  }
+
+  @protected
   TransitionSpec dco_decode_box_autoadd_transition_spec(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_transition_spec(raw);
@@ -1295,7 +1313,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ExportEvent dco_decode_export_event(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 6) throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    if (arr.length != 8) throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
     return ExportEvent(
       progress: dco_decode_f_64(arr[0]),
       done: dco_decode_bool(arr[1]),
@@ -1303,6 +1321,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       cuePath: dco_decode_opt_String(arr[3]),
       durationSecs: dco_decode_f_64(arr[4]),
       error: dco_decode_opt_String(arr[5]),
+      loudnessLufs: dco_decode_opt_box_autoadd_f_64(arr[6]),
+      gainDb: dco_decode_f_64(arr[7]),
     );
   }
 
@@ -1446,6 +1466,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  double? dco_decode_opt_box_autoadd_f_64(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_f_64(raw);
+  }
+
+  @protected
+  PlatformInt64? dco_decode_opt_box_autoadd_i_64(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_i_64(raw);
+  }
+
+  @protected
   PlaybackMode dco_decode_playback_mode(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return PlaybackMode.values[raw as int];
@@ -1554,13 +1586,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TransitionSpec dco_decode_transition_spec(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 5) throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    if (arr.length != 6) throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
     return TransitionSpec(
       bars: dco_decode_u_32(arr[0]),
       preset: dco_decode_transition_preset(arr[1]),
       incomingOffsetBeats: dco_decode_i_32(arr[2]),
       outgoing: dco_decode_deck_curves(arr[3]),
       incoming: dco_decode_deck_curves(arr[4]),
+      outCueBeat: dco_decode_opt_box_autoadd_i_64(arr[5]),
     );
   }
 
@@ -1586,7 +1619,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TransitionView dco_decode_transition_view(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 18) throw Exception('unexpected arr length: expect 18 but see ${arr.length}');
+    if (arr.length != 30) throw Exception('unexpected arr length: expect 30 but see ${arr.length}');
     return TransitionView(
       playlistId: dco_decode_i_64(arr[0]),
       index: dco_decode_u_32(arr[1]),
@@ -1606,6 +1639,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       phraseCues: dco_decode_bool(arr[15]),
       phraseBeats: dco_decode_i_32(arr[16]),
       outroCue: dco_decode_bool(arr[17]),
+      outCueBeat: dco_decode_i_64(arr[18]),
+      autoOutCueBeat: dco_decode_i_64(arr[19]),
+      outCueFixed: dco_decode_bool(arr[20]),
+      outCueMinBeat: dco_decode_i_64(arr[21]),
+      outCueMaxBeat: dco_decode_i_64(arr[22]),
+      outFirstBeat: dco_decode_f_64(arr[23]),
+      outDownbeatPhase: dco_decode_u_32(arr[24]),
+      outPhraseBars: dco_decode_u_32(arr[25]),
+      outPhraseOffset: dco_decode_u_32(arr[26]),
+      vocalChecked: dco_decode_bool(arr[27]),
+      vocalClashBars: dco_decode_u_32(arr[28]),
+      vocalAvoided: dco_decode_bool(arr[29]),
     );
   }
 
@@ -1643,7 +1688,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   WaveformData dco_decode_waveform_data(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 11) throw Exception('unexpected arr length: expect 11 but see ${arr.length}');
+    if (arr.length != 13) throw Exception('unexpected arr length: expect 13 but see ${arr.length}');
     return WaveformData(
       trackId: dco_decode_i_64(arr[0]),
       peaksPerSecond: dco_decode_f_64(arr[1]),
@@ -1656,6 +1701,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       bpm: dco_decode_f_64(arr[8]),
       beatPeriod: dco_decode_f_64(arr[9]),
       firstBeat: dco_decode_f_64(arr[10]),
+      vocal: dco_decode_list_prim_u_8_strict(arr[11]),
+      vocalRate: dco_decode_f_64(arr[12]),
     );
   }
 
@@ -1711,6 +1758,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  double sse_decode_box_autoadd_f_64(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_f_64(deserializer));
+  }
+
+  @protected
+  PlatformInt64 sse_decode_box_autoadd_i_64(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_i_64(deserializer));
+  }
+
+  @protected
   TransitionSpec sse_decode_box_autoadd_transition_spec(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_transition_spec(deserializer));
@@ -1760,6 +1819,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_cuePath = sse_decode_opt_String(deserializer);
     var var_durationSecs = sse_decode_f_64(deserializer);
     var var_error = sse_decode_opt_String(deserializer);
+    var var_loudnessLufs = sse_decode_opt_box_autoadd_f_64(deserializer);
+    var var_gainDb = sse_decode_f_64(deserializer);
     return ExportEvent(
       progress: var_progress,
       done: var_done,
@@ -1767,6 +1828,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       cuePath: var_cuePath,
       durationSecs: var_durationSecs,
       error: var_error,
+      loudnessLufs: var_loudnessLufs,
+      gainDb: var_gainDb,
     );
   }
 
@@ -1968,6 +2031,28 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  double? sse_decode_opt_box_autoadd_f_64(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_f_64(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  PlatformInt64? sse_decode_opt_box_autoadd_i_64(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_i_64(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   PlaybackMode sse_decode_playback_mode(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var inner = sse_decode_i_32(deserializer);
@@ -2120,12 +2205,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_incomingOffsetBeats = sse_decode_i_32(deserializer);
     var var_outgoing = sse_decode_deck_curves(deserializer);
     var var_incoming = sse_decode_deck_curves(deserializer);
+    var var_outCueBeat = sse_decode_opt_box_autoadd_i_64(deserializer);
     return TransitionSpec(
       bars: var_bars,
       preset: var_preset,
       incomingOffsetBeats: var_incomingOffsetBeats,
       outgoing: var_outgoing,
       incoming: var_incoming,
+      outCueBeat: var_outCueBeat,
     );
   }
 
@@ -2175,6 +2262,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_phraseCues = sse_decode_bool(deserializer);
     var var_phraseBeats = sse_decode_i_32(deserializer);
     var var_outroCue = sse_decode_bool(deserializer);
+    var var_outCueBeat = sse_decode_i_64(deserializer);
+    var var_autoOutCueBeat = sse_decode_i_64(deserializer);
+    var var_outCueFixed = sse_decode_bool(deserializer);
+    var var_outCueMinBeat = sse_decode_i_64(deserializer);
+    var var_outCueMaxBeat = sse_decode_i_64(deserializer);
+    var var_outFirstBeat = sse_decode_f_64(deserializer);
+    var var_outDownbeatPhase = sse_decode_u_32(deserializer);
+    var var_outPhraseBars = sse_decode_u_32(deserializer);
+    var var_outPhraseOffset = sse_decode_u_32(deserializer);
+    var var_vocalChecked = sse_decode_bool(deserializer);
+    var var_vocalClashBars = sse_decode_u_32(deserializer);
+    var var_vocalAvoided = sse_decode_bool(deserializer);
     return TransitionView(
       playlistId: var_playlistId,
       index: var_index,
@@ -2194,6 +2293,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       phraseCues: var_phraseCues,
       phraseBeats: var_phraseBeats,
       outroCue: var_outroCue,
+      outCueBeat: var_outCueBeat,
+      autoOutCueBeat: var_autoOutCueBeat,
+      outCueFixed: var_outCueFixed,
+      outCueMinBeat: var_outCueMinBeat,
+      outCueMaxBeat: var_outCueMaxBeat,
+      outFirstBeat: var_outFirstBeat,
+      outDownbeatPhase: var_outDownbeatPhase,
+      outPhraseBars: var_outPhraseBars,
+      outPhraseOffset: var_outPhraseOffset,
+      vocalChecked: var_vocalChecked,
+      vocalClashBars: var_vocalClashBars,
+      vocalAvoided: var_vocalAvoided,
     );
   }
 
@@ -2237,6 +2348,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_bpm = sse_decode_f_64(deserializer);
     var var_beatPeriod = sse_decode_f_64(deserializer);
     var var_firstBeat = sse_decode_f_64(deserializer);
+    var var_vocal = sse_decode_list_prim_u_8_strict(deserializer);
+    var var_vocalRate = sse_decode_f_64(deserializer);
     return WaveformData(
       trackId: var_trackId,
       peaksPerSecond: var_peaksPerSecond,
@@ -2249,6 +2362,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       bpm: var_bpm,
       beatPeriod: var_beatPeriod,
       firstBeat: var_firstBeat,
+      vocal: var_vocal,
+      vocalRate: var_vocalRate,
     );
   }
 
@@ -2316,6 +2431,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_f_64(double self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_f_64(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_i_64(PlatformInt64 self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_64(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_transition_spec(TransitionSpec self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_transition_spec(self, serializer);
@@ -2356,6 +2483,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_String(self.cuePath, serializer);
     sse_encode_f_64(self.durationSecs, serializer);
     sse_encode_opt_String(self.error, serializer);
+    sse_encode_opt_box_autoadd_f_64(self.loudnessLufs, serializer);
+    sse_encode_f_64(self.gainDb, serializer);
   }
 
   @protected
@@ -2514,6 +2643,26 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_opt_box_autoadd_f_64(double? self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_f_64(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_i_64(PlatformInt64? self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_i_64(self, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_playback_mode(PlaybackMode self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_i_32(self.index, serializer);
@@ -2606,6 +2755,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_32(self.incomingOffsetBeats, serializer);
     sse_encode_deck_curves(self.outgoing, serializer);
     sse_encode_deck_curves(self.incoming, serializer);
+    sse_encode_opt_box_autoadd_i_64(self.outCueBeat, serializer);
   }
 
   @protected
@@ -2643,6 +2793,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self.phraseCues, serializer);
     sse_encode_i_32(self.phraseBeats, serializer);
     sse_encode_bool(self.outroCue, serializer);
+    sse_encode_i_64(self.outCueBeat, serializer);
+    sse_encode_i_64(self.autoOutCueBeat, serializer);
+    sse_encode_bool(self.outCueFixed, serializer);
+    sse_encode_i_64(self.outCueMinBeat, serializer);
+    sse_encode_i_64(self.outCueMaxBeat, serializer);
+    sse_encode_f_64(self.outFirstBeat, serializer);
+    sse_encode_u_32(self.outDownbeatPhase, serializer);
+    sse_encode_u_32(self.outPhraseBars, serializer);
+    sse_encode_u_32(self.outPhraseOffset, serializer);
+    sse_encode_bool(self.vocalChecked, serializer);
+    sse_encode_u_32(self.vocalClashBars, serializer);
+    sse_encode_bool(self.vocalAvoided, serializer);
   }
 
   @protected
@@ -2684,5 +2846,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_f_64(self.bpm, serializer);
     sse_encode_f_64(self.beatPeriod, serializer);
     sse_encode_f_64(self.firstBeat, serializer);
+    sse_encode_list_prim_u_8_strict(self.vocal, serializer);
+    sse_encode_f_64(self.vocalRate, serializer);
   }
 }

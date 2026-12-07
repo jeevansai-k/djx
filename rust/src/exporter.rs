@@ -1,4 +1,5 @@
-//! Offline, gapless mixdown of a whole playlist to 24-bit WAV or FLAC plus a `.cue` sheet.
+//! Offline, gapless mixdown of a whole playlist to 24-bit WAV/FLAC, MP3 or Opus plus a `.cue`
+//! sheet, optionally normalised to streaming loudness (−14 LUFS, EBU R128).
 //!
 //! The export runs the exact renderer used for live playback (same bar overlaps, WSOLA tempo ramps,
 //! EQ swaps, filter sweeps, crossfades and limiter), only faster than real time. FLAC frames are
@@ -77,6 +78,57 @@ pub fn write_tags(path: &Path, tags: &MixTags) -> Result<()> {
 pub enum MixFormat {
     Wav24,
     Flac24,
+    /// MP3, 320 kbps CBR (LAME) with a LAME/Info header for gapless playback.
+    Mp3,
+    /// Ogg Opus, 160 kbps VBR, always 48 kHz.
+    Opus,
+}
+
+impl MixFormat {
+    pub fn extension(self) -> &'static str {
+        match self {
+            MixFormat::Wav24 => "wav",
+            MixFormat::Flac24 => "flac",
+            MixFormat::Mp3 => "mp3",
+            MixFormat::Opus => "opus",
+        }
+    }
+
+    /// The sample rate actually written for a requested one.
+    pub fn sample_rate(self, requested: u32) -> u32 {
+        match self {
+            MixFormat::Opus => 48_000,
+            MixFormat::Mp3 => {
+                if requested == 48_000 {
+                    48_000
+                } else {
+                    44_100
+                }
+            }
+            _ => requested,
+        }
+    }
+
+    fn cue_file_type(self) -> &'static str {
+        if self == MixFormat::Mp3 { "MP3" } else { "WAVE" }
+    }
+}
+
+pub const MP3_KBPS: u32 = 320;
+pub const OPUS_BITRATE: i32 = 160_000;
+
+/// Streaming loudness target (Spotify, YouTube, Apple Music and Tidal play around −14 LUFS).
+pub const TARGET_LUFS: f64 = -14.0;
+/// Normalising never raises the true peak above this (dBTP), so lossy encoding does not clip.
+pub const TRUE_PEAK_CEILING_DB: f64 = -1.0;
+
+#[derive(Debug, Clone, Copy)]
+pub struct ExportOptions {
+    pub format: MixFormat,
+    /// Requested rate (see [`MixFormat::sample_rate`]).
+    pub sample_rate: u32,
+    /// Two passes: measure the mix (EBU R128), then render it at [`TARGET_LUFS`].
+    pub normalize: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -85,6 +137,11 @@ pub struct ExportOutcome {
     pub cue_path: PathBuf,
     pub duration_secs: f64,
     pub frames: u64,
+    pub sample_rate: u32,
+    /// Integrated loudness of the written file (LUFS), when it could be measured.
+    pub loudness_lufs: Option<f64>,
+    /// Gain applied by normalising (dB; 0 when off).
+    pub gain_db: f64,
 }
 
 /// Synchronous provider: decodes on demand and keeps only what the renderer still needs.
@@ -120,30 +177,197 @@ impl TrackProvider for SyncProvider<'_> {
     }
 }
 
-/// Destination writer for 24-bit stereo PCM.
+/// Destination encoder; takes interleaved stereo floats in −1..1.
 enum Sink {
-    Wav(hound::WavWriter<BufWriter<File>>),
-    Flac(Box<FlacStream>),
+    Wav(hound::WavWriter<BufWriter<File>>, Quantizer, Vec<i32>),
+    Flac(Box<FlacStream>, Quantizer, Vec<i32>),
+    Mp3(Box<Mp3Stream>),
+    Opus(Box<OpusStream>),
 }
 
 impl Sink {
-    fn write(&mut self, interleaved: &[i32]) -> Result<()> {
+    fn create(format: MixFormat, path: &Path, rate: u32) -> Result<Self> {
+        let q = || Quantizer { rng: 0x9e37_79b9 };
+        Ok(match format {
+            MixFormat::Wav24 => {
+                let spec = hound::WavSpec { channels: 2, sample_rate: rate, bits_per_sample: 24, sample_format: hound::SampleFormat::Int };
+                let w = hound::WavWriter::create(path, spec).with_context(|| format!("create {}", path.display()))?;
+                Sink::Wav(w, q(), Vec::new())
+            }
+            MixFormat::Flac24 => Sink::Flac(Box::new(FlacStream::create(path, rate)?), q(), Vec::new()),
+            MixFormat::Mp3 => Sink::Mp3(Box::new(Mp3Stream::create(path, rate)?)),
+            MixFormat::Opus => Sink::Opus(Box::new(OpusStream::create(path)?)),
+        })
+    }
+
+    fn write(&mut self, interleaved: &[f32]) -> Result<()> {
         match self {
-            Sink::Wav(w) => {
-                for &s in interleaved {
+            Sink::Wav(w, q, ints) => {
+                ints.clear();
+                ints.extend(interleaved.iter().map(|&x| q.convert(x)));
+                for &s in ints.iter() {
                     w.write_sample(s)?;
                 }
                 Ok(())
             }
-            Sink::Flac(f) => f.write(interleaved),
+            Sink::Flac(f, q, ints) => {
+                ints.clear();
+                ints.extend(interleaved.iter().map(|&x| q.convert(x)));
+                f.write(ints)
+            }
+            Sink::Mp3(m) => m.write(interleaved),
+            Sink::Opus(o) => o.write(interleaved),
         }
     }
 
     fn finish(self) -> Result<()> {
         match self {
-            Sink::Wav(w) => Ok(w.finalize()?),
-            Sink::Flac(f) => f.finish(),
+            Sink::Wav(w, ..) => Ok(w.finalize()?),
+            Sink::Flac(f, ..) => f.finish(),
+            Sink::Mp3(m) => m.finish(),
+            Sink::Opus(o) => o.finish(),
         }
+    }
+}
+
+/// LAME MP3 writer. The first frame is LAME's Info/LAME header placeholder, rewritten at the
+/// end with the encoder delay and padding so players can play the mix gaplessly.
+struct Mp3Stream {
+    file: BufWriter<File>,
+    enc: mp3lame_encoder::Encoder,
+    buf: Vec<u8>,
+}
+
+impl Mp3Stream {
+    fn create(path: &Path, rate: u32) -> Result<Self> {
+        use mp3lame_encoder::{Bitrate, Builder, Quality};
+        let mut b = Builder::new().ok_or_else(|| anyhow!("could not start the MP3 encoder"))?;
+        let err = |e: mp3lame_encoder::BuildError| anyhow!("MP3 encoder: {e:?}");
+        b.set_num_channels(2).map_err(err)?;
+        b.set_sample_rate(rate).map_err(err)?;
+        b.set_brate(Bitrate::Kbps320).map_err(err)?;
+        b.set_quality(Quality::NearBest).map_err(err)?;
+        b.set_to_write_vbr_tag(true).map_err(err)?;
+        let enc = b.build().map_err(err)?;
+        let file = BufWriter::new(File::create(path).with_context(|| format!("create {}", path.display()))?);
+        Ok(Self { file, enc, buf: Vec::new() })
+    }
+
+    fn write(&mut self, interleaved: &[f32]) -> Result<()> {
+        self.buf.clear();
+        // LAME's worst case: 1.25 × samples + 7200 bytes.
+        self.buf.reserve(interleaved.len() / 2 * 5 / 4 + 7200);
+        self.enc
+            .encode_to_vec(mp3lame_encoder::InterleavedPcm(interleaved), &mut self.buf)
+            .map_err(|e| anyhow!("MP3 encode: {e:?}"))?;
+        self.file.write_all(&self.buf)?;
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<()> {
+        self.buf.clear();
+        self.buf.reserve(7200);
+        self.enc
+            .flush_to_vec::<mp3lame_encoder::FlushNoGap>(&mut self.buf)
+            .map_err(|e| anyhow!("MP3 flush: {e:?}"))?;
+        self.file.write_all(&self.buf)?;
+        let mut tag = Vec::with_capacity(self.enc.lame_tag_size());
+        let lame_tag = self.enc.lame_tag_encode_to_vec(&mut tag).is_some();
+        let mut file = self.file.into_inner().map_err(|e| anyhow!("flush: {e}"))?;
+        if lame_tag {
+            file.seek(SeekFrom::Start(0))?;
+            file.write_all(&tag)?;
+        }
+        file.sync_all().ok();
+        Ok(())
+    }
+}
+
+/// Ogg Opus writer (RFC 7845): OpusHead + OpusTags, 20 ms packets, granule positions that let
+/// decoders trim the encoder delay and the final padding exactly.
+struct OpusStream {
+    w: ogg::writing::PacketWriter<'static, BufWriter<File>>,
+    enc: audiopus::coder::Encoder,
+    pre_skip: u64,
+    pending: Vec<f32>,
+    /// Input frames received.
+    input: u64,
+    /// Frames encoded so far (including the pre-skip offset), i.e. the next granule position.
+    encoded: u64,
+    held: Option<(Vec<u8>, u64)>,
+    out: Vec<u8>,
+}
+
+const OPUS_SERIAL: u32 = 0x0d1c_e5ed;
+const OPUS_FRAME: usize = 960;
+
+impl OpusStream {
+    fn create(path: &Path) -> Result<Self> {
+        use audiopus::{coder::Encoder, Application, Bitrate, Channels, SampleRate};
+        let mut enc = Encoder::new(SampleRate::Hz48000, Channels::Stereo, Application::Audio)
+            .map_err(|e| anyhow!("Opus encoder: {e}"))?;
+        enc.set_bitrate(Bitrate::BitsPerSecond(OPUS_BITRATE)).map_err(|e| anyhow!("Opus bitrate: {e}"))?;
+        let pre_skip = enc.lookahead().map_err(|e| anyhow!("Opus lookahead: {e}"))? as u64;
+        let file = BufWriter::new(File::create(path).with_context(|| format!("create {}", path.display()))?);
+        let mut w = ogg::writing::PacketWriter::new(file);
+        let mut head = Vec::with_capacity(19);
+        head.extend_from_slice(b"OpusHead");
+        head.push(1);
+        head.push(2);
+        head.extend_from_slice(&(pre_skip as u16).to_le_bytes());
+        head.extend_from_slice(&48_000u32.to_le_bytes());
+        head.extend_from_slice(&0i16.to_le_bytes());
+        head.push(0);
+        w.write_packet(head, OPUS_SERIAL, ogg::writing::PacketWriteEndInfo::EndPage, 0)?;
+        let vendor = b"DJX";
+        let mut tags = Vec::new();
+        tags.extend_from_slice(b"OpusTags");
+        tags.extend_from_slice(&(vendor.len() as u32).to_le_bytes());
+        tags.extend_from_slice(vendor);
+        tags.extend_from_slice(&0u32.to_le_bytes());
+        w.write_packet(tags, OPUS_SERIAL, ogg::writing::PacketWriteEndInfo::EndPage, 0)?;
+        Ok(Self { w, enc, pre_skip, pending: Vec::new(), input: 0, encoded: 0, held: None, out: vec![0u8; 4000] })
+    }
+
+    fn encode_frame(&mut self, frame: &[f32]) -> Result<()> {
+        let n = self.enc.encode_float(frame, &mut self.out).map_err(|e| anyhow!("Opus encode: {e}"))?;
+        self.encoded += OPUS_FRAME as u64;
+        // Hold one packet back so the last one can be marked end-of-stream.
+        if let Some((pkt, gp)) = self.held.replace((self.out[..n].to_vec(), self.encoded)) {
+            self.w.write_packet(pkt, OPUS_SERIAL, ogg::writing::PacketWriteEndInfo::NormalPacket, gp)?;
+        }
+        Ok(())
+    }
+
+    fn write(&mut self, interleaved: &[f32]) -> Result<()> {
+        self.input += (interleaved.len() / 2) as u64;
+        self.pending.extend_from_slice(interleaved);
+        let mut off = 0;
+        while self.pending.len() - off >= OPUS_FRAME * 2 {
+            let frame: Vec<f32> = self.pending[off..off + OPUS_FRAME * 2].to_vec();
+            self.encode_frame(&frame)?;
+            off += OPUS_FRAME * 2;
+        }
+        self.pending.drain(..off);
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<()> {
+        // Pad so the decoder's delay (pre-skip) still yields every input sample.
+        let end = self.input + self.pre_skip;
+        while self.encoded < end {
+            let mut frame = std::mem::take(&mut self.pending);
+            frame.resize(OPUS_FRAME * 2, 0.0);
+            self.encode_frame(&frame)?;
+        }
+        if let Some((pkt, _)) = self.held.take() {
+            // The final granule position marks where the real audio ends (end trimming).
+            self.w.write_packet(pkt, OPUS_SERIAL, ogg::writing::PacketWriteEndInfo::EndStream, end)?;
+        }
+        let mut file = self.w.into_inner().into_inner().map_err(|e| anyhow!("flush: {e}"))?;
+        file.flush()?;
+        file.sync_all().ok();
+        Ok(())
     }
 }
 
@@ -257,13 +481,13 @@ fn cue_text(s: &str) -> String {
 }
 
 /// Build a cue sheet for the mix file.
-pub fn cue_sheet(plan: &MixPlan, title: &str, performer: &str, audio_file_name: &str) -> String {
+pub fn cue_sheet(plan: &MixPlan, title: &str, performer: &str, audio_file_name: &str, file_type: &str) -> String {
     let mut out = String::new();
     out.push_str("REM GENRE \"DJ Mix\"\n");
     out.push_str(&format!("REM COMMENT \"{}\"\n", cue_text(CREDIT)));
     out.push_str(&format!("PERFORMER \"{}\"\n", cue_text(if performer.trim().is_empty() { "DJX" } else { performer })));
     out.push_str(&format!("TITLE \"{}\"\n", cue_text(title)));
-    out.push_str(&format!("FILE \"{}\" WAVE\n", cue_text(audio_file_name)));
+    out.push_str(&format!("FILE \"{}\" {file_type}\n", cue_text(audio_file_name)));
     for (i, (track, start)) in plan.tracks.iter().zip(plan.track_start_times()).enumerate() {
         out.push_str(&format!("  TRACK {:02} AUDIO\n", i + 1));
         out.push_str(&format!("    TITLE \"{}\"\n", cue_text(&track.title)));
@@ -273,13 +497,69 @@ pub fn cue_sheet(plan: &MixPlan, title: &str, performer: &str, audio_file_name: 
     out
 }
 
+/// Run the renderer over the whole plan, handing each chunk of audible output (limiter latency
+/// removed) to `each`. `progress` gets 0..1 and cancels the render by returning `false`.
+fn render_pass(
+    plan: &Arc<MixPlan>,
+    rate: u32,
+    mut each: impl FnMut(&mut [f32]) -> Result<()>,
+    mut progress: impl FnMut(f64) -> bool,
+) -> Result<u64> {
+    let total = plan.total_duration().max(1e-6);
+    let mut renderer = MixRenderer::new(rate, plan.clone(), Cursor { segment: 0, local: 0.0 }, false);
+    let mut provider = SyncProvider { plan, rate, cache: HashMap::new(), error: None };
+    let mut buf = vec![0f32; renderer.chunk_frames() * 2];
+    let mut skip = renderer.limiter_latency() * 2;
+    let mut frames: u64 = 0;
+    let mut chunks = 0u64;
+    loop {
+        match renderer.render(&mut provider, &mut buf) {
+            RenderOutcome::Rendered => {}
+            RenderOutcome::Finished => break,
+            RenderOutcome::Buffering => {
+                bail!(provider.error.clone().unwrap_or_else(|| "track could not be decoded".into()))
+            }
+        }
+        let from = skip.min(buf.len());
+        skip -= from;
+        let out = &mut buf[from..];
+        frames += (out.len() / 2) as u64;
+        each(out)?;
+        chunks += 1;
+        if chunks.is_multiple_of(64) && !progress((frames as f64 / rate as f64 / total).min(0.999)) {
+            bail!("export cancelled");
+        }
+    }
+    let mut tail = renderer.drain_limiter();
+    frames += (tail.len() / 2) as u64;
+    each(&mut tail)?;
+    Ok(frames)
+}
+
+fn meter(rate: u32, mode: ebur128::Mode) -> Result<ebur128::EbuR128> {
+    ebur128::EbuR128::new(2, rate, mode).map_err(|e| anyhow!("loudness meter: {e:?}"))
+}
+
+fn lufs(m: &ebur128::EbuR128) -> Option<f64> {
+    m.loudness_global().ok().filter(|v| v.is_finite())
+}
+
+/// Gain (dB) that brings a mix measured at `integrated` LUFS with `true_peak_db` dBTP to
+/// [`TARGET_LUFS`] without pushing the peak above [`TRUE_PEAK_CEILING_DB`]. Quieter-than-target
+/// mixes are only raised as far as their peaks allow; nothing is limited or clipped.
+pub fn normalize_gain_db(integrated: Option<f64>, true_peak_db: f64) -> f64 {
+    match integrated {
+        Some(i) => (TARGET_LUFS - i).min(TRUE_PEAK_CEILING_DB - true_peak_db).clamp(-30.0, 20.0),
+        None => 0.0,
+    }
+}
+
 /// Render `plan` to `out_path`. `progress(fraction)` is called periodically; returning `false`
 /// cancels the export (partial files are removed).
 pub fn export_mix(
     plan: Arc<MixPlan>,
     out_path: &Path,
-    format: MixFormat,
-    sample_rate: u32,
+    options: ExportOptions,
     tags: &MixTags,
     mut progress: impl FnMut(f64) -> bool,
 ) -> Result<ExportOutcome> {
@@ -289,82 +569,64 @@ pub fn export_mix(
     if let Some(parent) = out_path.parent() {
         std::fs::create_dir_all(parent).ok();
     }
-    let mut sink = match format {
-        MixFormat::Wav24 => {
-            let spec = hound::WavSpec {
-                channels: 2,
-                sample_rate,
-                bits_per_sample: 24,
-                sample_format: hound::SampleFormat::Int,
-            };
-            Sink::Wav(hound::WavWriter::create(out_path, spec).with_context(|| format!("create {}", out_path.display()))?)
-        }
-        MixFormat::Flac24 => Sink::Flac(Box::new(FlacStream::create(out_path, sample_rate)?)),
-    };
+    let format = options.format;
+    let rate = format.sample_rate(options.sample_rate);
 
-    let total = plan.total_duration().max(1e-6);
-    let mut renderer = MixRenderer::new(sample_rate, plan.clone(), Cursor { segment: 0, local: 0.0 }, false);
-    let mut provider = SyncProvider { plan: &plan, rate: sample_rate, cache: HashMap::new(), error: None };
-    let mut buf = vec![0f32; renderer.chunk_frames() * 2];
-    let mut ints: Vec<i32> = Vec::with_capacity(buf.len());
-    let mut q = Quantizer { rng: 0x9e37_79b9 };
-    let mut skip = renderer.limiter_latency() as u64;
-    let mut frames: u64 = 0;
-    let mut chunks = 0u64;
-
-    let result: Result<()> = (|| {
-        loop {
-            match renderer.render(&mut provider, &mut buf) {
-                RenderOutcome::Rendered => {}
-                RenderOutcome::Finished => break,
-                RenderOutcome::Buffering => {
-                    bail!(provider.error.clone().unwrap_or_else(|| "track could not be decoded".into()))
-                }
-            }
-            ints.clear();
-            for pair in buf.as_chunks::<2>().0 {
-                if skip > 0 {
-                    skip -= 1;
-                    continue;
-                }
-                ints.push(q.convert(pair[0]));
-                ints.push(q.convert(pair[1]));
-            }
-            frames += (ints.len() / 2) as u64;
-            sink.write(&ints)?;
-            chunks += 1;
-            if chunks.is_multiple_of(64) {
-                let done = frames as f64 / sample_rate as f64 / total;
-                if !progress(done.min(0.999)) {
-                    bail!("export cancelled");
-                }
-            }
-        }
-        let tail = renderer.drain_limiter();
-        let tail_ints: Vec<i32> = tail.iter().map(|&x| q.convert(x)).collect();
-        frames += (tail_ints.len() / 2) as u64;
-        sink.write(&tail_ints)?;
-        Ok(())
-    })();
-
-    if let Err(e) = result {
-        drop(sink);
-        let _ = std::fs::remove_file(out_path);
-        return Err(e);
+    // Pass 1 (normalising only): measure integrated loudness and true peak.
+    let mut gain_db = 0.0;
+    let mut measured = None;
+    if options.normalize {
+        let mut m = meter(rate, ebur128::Mode::I | ebur128::Mode::TRUE_PEAK)?;
+        render_pass(&plan, rate, |x| m.add_frames_f32(x).map_err(|e| anyhow!("loudness: {e:?}")), |p| progress(0.5 * p))?;
+        let peak = (0..2).filter_map(|c| m.true_peak(c).ok()).fold(0.0f64, f64::max);
+        let peak_db = if peak > 0.0 { 20.0 * peak.log10() } else { -120.0 };
+        measured = lufs(&m);
+        gain_db = normalize_gain_db(measured, peak_db);
     }
+    let (from, span) = if options.normalize { (0.5, 0.5) } else { (0.0, 1.0) };
+    let gain = 10f32.powf(gain_db as f32 / 20.0);
+
+    let mut sink = Sink::create(format, out_path, rate)?;
+    let mut m = meter(rate, ebur128::Mode::I)?;
+    let result = render_pass(
+        &plan,
+        rate,
+        |x| {
+            if gain != 1.0 {
+                x.iter_mut().for_each(|v| *v *= gain);
+            }
+            if !options.normalize {
+                m.add_frames_f32(x).map_err(|e| anyhow!("loudness: {e:?}"))?;
+            }
+            sink.write(x)
+        },
+        |p| progress(from + span * p),
+    );
+    let frames = match result {
+        Ok(f) => f,
+        Err(e) => {
+            drop(sink);
+            let _ = std::fs::remove_file(out_path);
+            return Err(e);
+        }
+    };
     sink.finish()?;
     write_tags(out_path, tags)?;
+    let loudness_lufs = if options.normalize { measured.map(|i| i + gain_db) } else { lufs(&m) };
 
     let cue_path = out_path.with_extension("cue");
     let file_name = out_path.file_name().and_then(|n| n.to_str()).unwrap_or("mix.wav");
     let title = if tags.title.trim().is_empty() { "DJX Mix" } else { tags.title.trim() };
-    std::fs::write(&cue_path, cue_sheet(&plan, title, &tags.artist, file_name))?;
+    std::fs::write(&cue_path, cue_sheet(&plan, title, &tags.artist, file_name, format.cue_file_type()))?;
     progress(1.0);
     Ok(ExportOutcome {
         audio_path: out_path.to_path_buf(),
         cue_path,
-        duration_secs: frames as f64 / sample_rate as f64,
+        duration_secs: frames as f64 / rate as f64,
         frames,
+        sample_rate: rate,
+        loudness_lufs,
+        gain_db,
     })
 }
 
@@ -403,12 +665,36 @@ mod tests {
         Arc::new(MixPlan::playlist(tracks, specs))
     }
 
+    fn cover() -> Vec<u8> {
+        let mut v = Vec::new();
+        image::RgbImage::from_pixel(32, 32, image::Rgb([200, 30, 30]))
+            .write_with_encoder(image::codecs::jpeg::JpegEncoder::new(&mut v))
+            .unwrap();
+        v
+    }
+
+    fn opts(format: MixFormat, normalize: bool) -> ExportOptions {
+        ExportOptions { format, sample_rate: 22_050, normalize }
+    }
+
+    fn integrated(path: &Path, rate: u32) -> f64 {
+        let d = decode_file(path, rate, Layout::Stereo).unwrap();
+        let mut m = meter(rate, ebur128::Mode::I).unwrap();
+        m.add_frames_f32(&d.samples).unwrap();
+        lufs(&m).unwrap()
+    }
+
     #[test]
-    fn exports_wav_and_flac_with_cue() {
+    fn exports_every_format_with_tags_and_cue() {
         let dir = tempfile::tempdir().unwrap();
         let plan = plan_for(dir.path());
         let expected = plan.total_duration();
-        for (format, name) in [(MixFormat::Wav24, "mix.wav"), (MixFormat::Flac24, "mix.flac")] {
+        for (format, name, codec) in [
+            (MixFormat::Wav24, "mix.wav", "PCM"),
+            (MixFormat::Flac24, "mix.flac", "FLAC"),
+            (MixFormat::Mp3, "mix.mp3", "MP3"),
+            (MixFormat::Opus, "mix.opus", "Opus"),
+        ] {
             let out = dir.path().join(name);
             let mut last = 0.0;
             let tags = MixTags {
@@ -416,33 +702,33 @@ mod tests {
                 artist: "DJ Test".into(),
                 comment: "Warm-up set".into(),
                 year: "2026".into(),
-                cover: Some(crate::metadata::mosaic_jpeg(&[], 64).unwrap_or_else(|| {
-                    let mut v = Vec::new();
-                    image::RgbImage::from_pixel(32, 32, image::Rgb([200, 30, 30]))
-                        .write_with_encoder(image::codecs::jpeg::JpegEncoder::new(&mut v))
-                        .unwrap();
-                    v
-                })),
+                cover: Some(cover()),
                 ..Default::default()
             };
-            let res = export_mix(plan.clone(), &out, format, 22_050, &tags, |p| {
+            let res = export_mix(plan.clone(), &out, opts(format, false), &tags, |p| {
                 assert!(p >= last);
                 last = p;
                 true
             })
             .unwrap();
-            assert!((res.duration_secs - expected).abs() < 0.05, "{} vs {expected}", res.duration_secs);
+            assert_eq!(res.sample_rate, format.sample_rate(22_050));
+            assert!((res.duration_secs - expected).abs() < 0.05, "{name}: {} vs {expected}", res.duration_secs);
             assert_eq!(last, 1.0);
-            let decoded = decode_file(&out, 22_050, Layout::Stereo).unwrap();
-            // Decoded natively by Symphonia (not via the ffmpeg fallback).
-            assert_eq!(decoded.codec, if format == MixFormat::Wav24 { "PCM" } else { "FLAC" });
-            assert_eq!(decoded.frames() as u64, res.frames);
+            assert!(res.loudness_lufs.is_some_and(|l| l < -3.0 && l > -40.0), "{name}: {:?}", res.loudness_lufs);
+            let decoded = decode_file(&out, res.sample_rate, Layout::Stereo).unwrap();
+            // Decoded natively (Symphonia, or libopus for Opus), not via the ffmpeg fallback.
+            assert_eq!(decoded.codec, codec, "{name}");
+            let secs = decoded.frames() as f64 / res.sample_rate as f64;
+            // Lossless formats are sample-exact; MP3/Opus trim their encoder delay and padding.
+            let slack = if matches!(format, MixFormat::Wav24 | MixFormat::Flac24) { 1e-9 } else { 0.06 };
+            assert!((secs - res.duration_secs).abs() <= slack, "{name}: decoded {secs} vs {}", res.duration_secs);
             let rms = (decoded.samples.iter().map(|v| v * v).sum::<f32>() / decoded.samples.len() as f32).sqrt();
-            assert!(rms > 0.05, "mix is silent");
+            assert!(rms > 0.05, "{name}: mix is silent");
             let peak = decoded.samples.iter().fold(0f32, |m, v| m.max(v.abs()));
-            assert!(peak < 1.0);
+            assert!(peak < 1.0, "{name}: peak {peak}");
             let cue = std::fs::read_to_string(&res.cue_path).unwrap();
-            assert!(cue.contains(&format!("FILE \"{name}\" WAVE")));
+            let kind = if format == MixFormat::Mp3 { "MP3" } else { "WAVE" };
+            assert!(cue.contains(&format!("FILE \"{name}\" {kind}")), "{cue}");
             assert_eq!(cue.matches("TRACK ").count(), 3);
             assert!(cue.contains("INDEX 01 00:00:00"));
             assert!(cue.contains(CREDIT));
@@ -450,14 +736,56 @@ mod tests {
             use lofty::prelude::*;
             let tagged = lofty::read_from_path(&out).unwrap();
             let tag = tagged.primary_tag().expect("tag written");
-            assert_eq!(tag.title().as_deref(), Some("Test Mix"));
-            assert_eq!(tag.artist().as_deref(), Some("DJ Test"));
+            assert_eq!(tag.title().as_deref(), Some("Test Mix"), "{name}");
+            assert_eq!(tag.artist().as_deref(), Some("DJ Test"), "{name}");
             let comment = tag.comment().unwrap().to_string();
-            assert!(comment.starts_with("Warm-up set") && comment.ends_with(CREDIT), "{comment}");
-            assert_eq!(tag.pictures().len(), 1);
+            assert!(comment.starts_with("Warm-up set") && comment.ends_with(CREDIT), "{name}: {comment}");
+            assert_eq!(tag.pictures().len(), 1, "{name}");
         }
         let reader = hound::WavReader::open(dir.path().join("mix.wav")).unwrap();
         assert_eq!(reader.spec().bits_per_sample, 24);
+        // MP3 and Opus are much smaller than the 24-bit WAV.
+        let size = |n: &str| std::fs::metadata(dir.path().join(n)).unwrap().len();
+        assert!(size("mix.mp3") * 3 < size("mix.wav"));
+        assert!(size("mix.opus") * 5 < size("mix.wav"));
+    }
+
+    #[test]
+    fn normalising_reaches_streaming_loudness() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan_for(dir.path());
+        for format in [MixFormat::Flac24, MixFormat::Mp3] {
+            let plain = dir.path().join(format!("plain.{}", format.extension()));
+            let loud = dir.path().join(format!("norm.{}", format.extension()));
+            let a = export_mix(plan.clone(), &plain, opts(format, false), &MixTags::default(), |_| true).unwrap();
+            let mut last = 0.0;
+            let b = export_mix(plan.clone(), &loud, opts(format, true), &MixTags::default(), |p| {
+                assert!(p >= last, "progress runs once across both passes");
+                last = p;
+                true
+            })
+            .unwrap();
+            assert_eq!(a.gain_db, 0.0);
+            assert!(b.gain_db.abs() > 0.5, "the test mix is not already at -14 LUFS: {}", b.gain_db);
+            // The tone mix is louder than the target with plenty of peak headroom, so it lands on it.
+            assert!(a.loudness_lufs.unwrap() > TARGET_LUFS + 0.5, "{format:?}: {:?}", a.loudness_lufs);
+            assert!((b.loudness_lufs.unwrap() - TARGET_LUFS).abs() < 0.3, "{format:?}: {:?}", b.loudness_lufs);
+            let measured = integrated(&loud, b.sample_rate);
+            assert!((measured - b.loudness_lufs.unwrap()).abs() < 0.3, "{format:?}: file {measured} vs reported {:?}", b.loudness_lufs);
+            assert!((b.duration_secs - a.duration_secs).abs() < 1e-9, "same length");
+        }
+    }
+
+    #[test]
+    fn normalising_never_raises_peaks_past_the_ceiling() {
+        // Loud mix: turned down to the target.
+        assert!((normalize_gain_db(Some(-8.0), -0.3) - -6.0).abs() < 1e-9);
+        // Quiet mix with headroom: raised to the target.
+        assert!((normalize_gain_db(Some(-20.0), -9.0) - 6.0).abs() < 1e-9);
+        // Quiet but peaky: raised only until the true peak reaches -1 dBTP.
+        assert!((normalize_gain_db(Some(-20.0), -3.0) - 2.0).abs() < 1e-9);
+        // Silence: untouched.
+        assert_eq!(normalize_gain_db(None, -120.0), 0.0);
     }
 
     #[test]
@@ -465,13 +793,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let plan = plan_for(dir.path());
         let out = dir.path().join("cancel.wav");
-        let err = export_mix(plan.clone(), &out, MixFormat::Wav24, 22_050, &MixTags::default(), |_| false).unwrap_err();
+        let err = export_mix(plan.clone(), &out, opts(MixFormat::Wav24, false), &MixTags::default(), |_| false).unwrap_err();
         assert!(err.to_string().contains("cancelled"));
         assert!(!out.exists());
 
         let mut broken = (*plan).clone();
         broken.tracks[1].path = "/nope/missing.wav".into();
-        let err = export_mix(Arc::new(broken), &out, MixFormat::Wav24, 22_050, &MixTags::default(), |_| true).unwrap_err();
+        let err = export_mix(Arc::new(broken), &out, opts(MixFormat::Wav24, false), &MixTags::default(), |_| true).unwrap_err();
         assert!(err.to_string().contains("missing.wav"), "{err}");
     }
 

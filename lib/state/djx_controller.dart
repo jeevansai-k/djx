@@ -25,13 +25,35 @@ class ImportProgress {
 /// Offline export progress.
 @immutable
 class ExportProgress {
-  const ExportProgress({required this.progress, this.done = false, this.audioPath, this.cuePath, this.error});
+  const ExportProgress({
+    required this.progress,
+    this.done = false,
+    this.audioPath,
+    this.cuePath,
+    this.error,
+    this.loudnessLufs,
+    this.normalizing = false,
+  });
   final double progress;
   final bool done;
   final String? audioPath;
   final String? cuePath;
   final String? error;
+
+  /// Integrated loudness of the written file, once done.
+  final double? loudnessLufs;
+
+  /// Two-pass export: the first half of the progress bar is the loudness measurement.
+  final bool normalizing;
 }
+
+/// File extension written for an export format.
+String exportExtension(djx.ExportFormat f) => switch (f) {
+  djx.ExportFormat.wav => 'wav',
+  djx.ExportFormat.flac => 'flac',
+  djx.ExportFormat.mp3 => 'mp3',
+  djx.ExportFormat.opus => 'opus',
+};
 
 /// App state: library, playlists, playback and long-running jobs. All heavy lifting is in Rust.
 class DjxController extends ChangeNotifier {
@@ -632,16 +654,24 @@ class DjxController extends ChangeNotifier {
     required djx.ExportFormat format,
     required int sampleRate,
     required djx.ExportMetadata metadata,
+    bool normalizeLoudness = false,
   }) async {
     final d = detail;
     if (d == null) return;
-    final ext = format == djx.ExportFormat.wav ? 'wav' : 'flac';
+    final ext = exportExtension(format);
     final name = d.info.name.replaceAll(RegExp(r'[\\/:*?"<>|]+'), '_').trim();
     final path = '$folder${Platform.pathSeparator}${name.isEmpty ? 'DJX Mix' : name}.$ext';
-    exportProgress.value = const ExportProgress(progress: 0);
+    exportProgress.value = ExportProgress(progress: 0, normalizing: normalizeLoudness);
     await _exportSub?.cancel();
     _exportSub = djx
-        .exportMix(playlistId: d.info.id, outputPath: path, format: format, sampleRate: sampleRate, metadata: metadata)
+        .exportMix(
+          playlistId: d.info.id,
+          outputPath: path,
+          format: format,
+          sampleRate: sampleRate,
+          normalizeLoudness: normalizeLoudness,
+          metadata: metadata,
+        )
         .listen((e) {
           exportProgress.value = ExportProgress(
             progress: e.progress,
@@ -649,6 +679,8 @@ class DjxController extends ChangeNotifier {
             audioPath: e.audioPath,
             cuePath: e.cuePath,
             error: e.error,
+            loudnessLufs: e.loudnessLufs,
+            normalizing: normalizeLoudness,
           );
         }, onError: (Object e) => exportProgress.value = ExportProgress(progress: 0, done: true, error: '$e'));
   }

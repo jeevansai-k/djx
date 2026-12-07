@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 
-use crate::analyzer::AnalysisResult;
+use crate::analyzer::{AnalysisResult, VocalEnvelope};
 use crate::api::TransitionSpec;
 use crate::metadata::TrackMetadata;
 
@@ -50,6 +50,11 @@ CREATE TABLE IF NOT EXISTS track_peaks (
     low BLOB NOT NULL,
     mid BLOB NOT NULL,
     high BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS track_vocals (
+    track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+    rate REAL NOT NULL,
+    vocal BLOB NOT NULL
 );
 CREATE TABLE IF NOT EXISTS playlists (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -349,8 +354,45 @@ impl Db {
             "INSERT OR REPLACE INTO track_peaks (track_id, rate, low, mid, high) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![id, a.peaks.rate, a.peaks.low, a.peaks.mid, a.peaks.high],
         )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO track_vocals (track_id, rate, vocal) VALUES (?1, ?2, ?3)",
+            params![id, a.vocal.rate, a.vocal.values],
+        )?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Store a vocal envelope computed for a track analysed before vocals were detected.
+    pub fn save_vocals(&self, id: i64, v: &VocalEnvelope) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO track_vocals (track_id, rate, vocal) VALUES (?1, ?2, ?3)",
+            params![id, v.rate, v.values],
+        )?;
+        Ok(())
+    }
+
+    pub fn vocals(&self, id: i64) -> Result<Option<VocalEnvelope>> {
+        Ok(self
+            .conn
+            .query_row("SELECT rate, vocal FROM track_vocals WHERE track_id=?1", params![id], |r| {
+                Ok(VocalEnvelope { rate: r.get(0)?, values: r.get(1)? })
+            })
+            .optional()?)
+    }
+
+    /// Analysed tracks among `ids` that have no vocal envelope yet, with their paths.
+    pub fn missing_vocals(&self, ids: &[i64]) -> Result<Vec<(i64, String)>> {
+        let mut out = Vec::new();
+        let mut stmt = self.conn.prepare(
+            "SELECT t.path FROM tracks t LEFT JOIN track_vocals v ON v.track_id = t.id \
+             WHERE t.id=?1 AND t.analyzed=1 AND v.track_id IS NULL",
+        )?;
+        for &id in ids {
+            if let Some(path) = stmt.query_row(params![id], |r| r.get::<_, String>(0)).optional()? {
+                out.push((id, path));
+            }
+        }
+        Ok(out)
     }
 
     pub fn save_analysis_error(&self, id: i64, error: &str) -> Result<()> {
@@ -644,6 +686,7 @@ mod tests {
             key: KeyEstimate { tonic: 9, minor: true, camelot: "8A".into(), name: "A minor".into(), confidence: 0.2 },
             peaks: WaveformPeaks { rate: 150.0, low: vec![1, 2, 3], mid: vec![4, 5, 6], high: vec![7, 8, 9] },
             loudness_db: -9.5,
+            vocal: VocalEnvelope { rate: 10.0, values: vec![0, 128, 255] },
         }
     }
 
@@ -660,6 +703,8 @@ mod tests {
         assert!((t.bpm - 124.0).abs() < 1e-12);
         assert!((t.duration_secs - 201.5).abs() < 1e-12);
         assert_eq!(db.peaks(id).unwrap().unwrap().mid, vec![4, 5, 6]);
+        assert_eq!(db.vocals(id).unwrap().unwrap().values, vec![0, 128, 255]);
+        assert!(db.missing_vocals(&[id]).unwrap().is_empty());
         assert_eq!(db.beats(id).unwrap().unwrap().0, vec![0.12, 0.6, 1.08]);
         // Unchanged file: no re-analysis. Changed mtime: re-analysis.
         let (same, needs) = db.upsert_track("/music/a.mp3", &meta("A2"), 1000, 5).unwrap();
@@ -748,6 +793,7 @@ mod tests {
                 fx: vec![CurveNode { x: 0.25, y: 0.8, step: false }],
             },
             incoming: DeckCurves::default(),
+            out_cue_beat: Some(321),
         };
         assert!(db.transition(pid, a, b).unwrap().is_none());
         db.save_transition(pid, a, b, &spec).unwrap();

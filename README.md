@@ -31,7 +31,9 @@ filter automation. Everything runs locally: no accounts, no cloud APIs, no telem
   by whole beats, 2/4/8/16-bar overlap (4 by default; pinch out with two fingers for more bars, pinch
   in for fewer, one level per step; Ctrl + wheel or a trackpad pinch on desktop), presets
   **Custom / ✦ Auto / Fade / Rise**, live looping audition with hot-swapped edits, green playhead,
-  tap/drag to scrub.
+  tap/drag to scrub. A **mix-out strip** above the waveforms shows the whole outgoing song (with
+  its vocals in pink); drag the overlap window to choose where the mix starts. It snaps to phrase
+  lines (bar lines with snapping off), and **Auto** hands the choice back.
 - **✦ Auto**: per-bar bass/energy profiles (from the analysed waveform) of both tracks across the
   actual overlap decide the bass-swap bar (where the incoming bass enters / outgoing bass leaves,
   on a phrase line), how each side fades (sparse intros come in early, dense outros leave fast),
@@ -41,7 +43,13 @@ filter automation. Everything runs locally: no accounts, no cloud APIs, no telem
   on the first downbeat), the outgoing track is mixed out at the start of its outro (or the latest
   phrase line that fits), and the incoming track enters on its first phrase line, so both tracks'
   phrases line up. The editor shows "Phrase-aligned" (or how far a slip moved it off) and when Auto
-  mixes out at the outro. Silent intros and fade-out tails are skipped. Researched next steps: [docs/AUTO_MIX_OPTIONS.md](docs/AUTO_MIX_OPTIONS.md).
+  mixes out at the outro. Silent intros and fade-out tails are skipped. **Vocal check**: analysis
+  marks where a voice or lead melody plays (harmonic sound in 200 Hz–4 kHz that keeps moving, as
+  opposed to drums or held pads; no trained model). When both songs would sing over each other,
+  Auto tries mixing out up to three phrases earlier or bringing the next song in up to two
+  phrases later; if they still overlap, the blend is tightened to about two bars around the swap.
+  Songs analysed before this feature get their vocal data in the background the first time
+  their playlist is opened. Researched next steps: [docs/AUTO_MIX_OPTIONS.md](docs/AUTO_MIX_OPTIONS.md).
 - **Glass UI** (`lib/theme/glass.dart`): content scrolls under a translucent top bar, a floating
   sidebar panel and a floating now-playing card; material weight encodes hierarchy (heavier glass
   for structure, lighter for controls), with backdrop blur + saturation, top-lit hairline edges, an
@@ -66,9 +74,14 @@ filter automation. Everything runs locally: no accounts, no cloud APIs, no telem
   whole-song waveform, live preview). Mixing, cue points, playback and export all respect it.
 - **System media controls**: the Android media notification / lock-screen player (and iOS/macOS
   where supported) with play/pause, previous/next, seek and artwork, via `audio_service`.
-- **Export**: the same renderer offline → gapless 24-bit WAV or streaming 24-bit FLAC + `.cue`,
-  with optional title/artist/album/genre/year/comment tags and the playlist artwork. Every export
-  carries the line `Created using DJX - https://github.com/jeevansai-k/djx.git` under its comment.
+- **Export**: the same renderer offline → gapless 24-bit WAV, streaming 24-bit FLAC, MP3 320 kbps
+  (LAME, with a gapless LAME header) or Ogg Opus 160 kbps, plus a `.cue`, with optional
+  title/artist/album/genre/year/comment tags and the playlist artwork. **Normalise loudness**
+  (on by default for MP3/Opus) measures the mix with EBU R128 first, then writes it at −14 LUFS
+  without letting the true peak go above −1 dBTP (quiet mixes are only raised as far as their
+  peaks allow; nothing is limited). Every export carries the line
+  `Created using DJX - https://github.com/jeevansai-k/djx.git` under its comment. MP3 encoding
+  uses LAME (LGPL), built from source into the app.
 
 ## Layout
 

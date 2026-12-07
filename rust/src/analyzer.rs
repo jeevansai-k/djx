@@ -1,4 +1,5 @@
-//! Track analysis: tempo + beat/downbeat grid, Camelot key, 3-band waveform peaks and loudness.
+//! Track analysis: tempo + beat/downbeat grid, Camelot key, 3-band waveform peaks, loudness and
+//! where vocals (or other lead lines) play.
 //!
 //! All spectral work uses `rustfft` on Hann-windowed frames of the mono signal at 44.1 kHz.
 
@@ -63,6 +64,15 @@ pub struct AnalysisResult {
     pub peaks: WaveformPeaks,
     /// Gated RMS loudness in dBFS.
     pub loudness_db: f64,
+    pub vocal: VocalEnvelope,
+}
+
+/// How strongly a vocal or lead melody plays over time, 0 (none) ..= 255 (clearly).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct VocalEnvelope {
+    /// Values per second.
+    pub rate: f64,
+    pub values: Vec<u8>,
 }
 
 /// Analyse a mono signal.
@@ -77,7 +87,7 @@ pub fn analyze(samples: &[f32], rate: u32) -> AnalysisResult {
         mid: quantize_band(&spec.mid, &[&spec.low, &spec.mid, &spec.high], 0.15, 0.86),
         high: quantize_band(&spec.high, &[&spec.low, &spec.mid, &spec.high], 0.08, 0.66),
     };
-    AnalysisResult { duration_secs, grid, key, peaks, loudness_db: loudness_db(samples, rate) }
+    AnalysisResult { duration_secs, grid, key, peaks, loudness_db: loudness_db(samples, rate), vocal: vocal_envelope(samples, rate) }
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -543,6 +553,138 @@ fn fallback_grid(duration: f64) -> BeatGrid {
 }
 
 // ------------------------------------------------------------------------------------------------
+// Vocal / lead presence
+// ------------------------------------------------------------------------------------------------
+
+/// Values per second in a [`VocalEnvelope`].
+pub const VOCAL_RATE: f64 = 10.0;
+const VOCAL_FPS: f64 = 50.0;
+const VOCAL_BANDS: usize = 36;
+const VOCAL_LO_HZ: f64 = 200.0;
+const VOCAL_HI_HZ: f64 = 4000.0;
+/// Score that maps to full scale; calibrated on the synthetic singer test below.
+const VOCAL_FULL_SCALE: f32 = 0.22;
+
+/// Where a voice or other lead melody plays, without any trained model.
+///
+/// A sung line is harmonic (its energy sits on a few frequencies, unlike a snare or hi-hat) and
+/// keeps moving: notes, syllables and vibrato change the spectrum several times a second. Pads
+/// and chords are harmonic but hold still for bars at a time; drums are short and noisy. So, on
+/// 36 log-spaced bands between 200 Hz and 4 kHz:
+///
+/// 1. a 140 ms median per band removes drum hits,
+/// 2. the spectral change between frames 40 ms apart, averaged over half a second, measures
+///    movement (a chord change is a single blip),
+/// 3. only peaks standing above each frame's noise floor count (harmonics, not noise), weighted
+///    by how much of that tonal content there is.
+pub fn vocal_envelope(x: &[f32], rate: u32) -> VocalEnvelope {
+    let hop = ((rate as f64 / VOCAL_FPS).round() as usize).max(1);
+    let frames = x.len() / hop + 1;
+    let window = hann(FRAME);
+    let fft: Arc<dyn Fft<f32>> = FftPlanner::new().plan_fft_forward(FRAME);
+    let mut buf = vec![Complex32::new(0.0, 0.0); FRAME];
+    let mut scratch = vec![Complex32::new(0.0, 0.0); fft.get_inplace_scratch_len()];
+    // Bin → band (log-spaced; bands narrower than a bin share it).
+    let df = rate as f64 / FRAME as f64;
+    let ratio = (VOCAL_HI_HZ / VOCAL_LO_HZ).ln();
+    let mut bin_band = Vec::new();
+    for k in 1..FRAME / 2 {
+        let f = k as f64 * df;
+        if (VOCAL_LO_HZ..VOCAL_HI_HZ).contains(&f) {
+            let b = (((f / VOCAL_LO_HZ).ln() / ratio) * VOCAL_BANDS as f64) as usize;
+            bin_band.push((k, b.min(VOCAL_BANDS - 1)));
+        }
+    }
+    let mut bins_in = [0f32; VOCAL_BANDS];
+    for &(_, b) in &bin_band {
+        bins_in[b] += 1.0;
+    }
+    let used: Vec<usize> = (0..VOCAL_BANDS).filter(|&b| bins_in[b] > 0.0).collect();
+    let mut raw = vec![[0f32; VOCAL_BANDS]; frames];
+    let half = (FRAME / 2) as i64;
+    for (t, row) in raw.iter_mut().enumerate() {
+        let start = (t * hop) as i64 - half;
+        for (i, slot) in buf.iter_mut().enumerate() {
+            let idx = start + i as i64;
+            let v = if idx >= 0 && (idx as usize) < x.len() { x[idx as usize] } else { 0.0 };
+            *slot = Complex32::new(v * window[i], 0.0);
+        }
+        fft.process_with_scratch(&mut buf, &mut scratch);
+        for &(k, b) in &bin_band {
+            row[b] += buf[k].norm_sqr();
+        }
+        // Mean power per bin, so broadband noise is flat across the log-spaced bands.
+        for b in 0..VOCAL_BANDS {
+            row[b] = if bins_in[b] > 0.0 { (row[b] / bins_in[b]).sqrt() } else { 0.0 };
+        }
+    }
+    // 1. Median over 9 frames (180 ms) per band.
+    let med = 4usize;
+    let mut h = vec![[0f32; VOCAL_BANDS]; frames];
+    let mut win = Vec::with_capacity(2 * med + 1);
+    for (t, row) in h.iter_mut().enumerate() {
+        for (b, out) in row.iter_mut().enumerate() {
+            win.clear();
+            win.extend((t.saturating_sub(med)..(t + med + 1).min(frames)).map(|u| raw[u][b]));
+            let m = win.len() / 2;
+            win.select_nth_unstable_by(m, |a, c| a.partial_cmp(c).unwrap_or(std::cmp::Ordering::Equal));
+            *out = win[m];
+        }
+    }
+    // Keep only spectral peaks standing above the frame's own floor: the harmonics of a voice
+    // or instrument, not noise (snares, hats, reverb wash).
+    let band_total: Vec<f32> = h.iter().map(|r| r.iter().sum()).collect();
+    let mut sorted = Vec::with_capacity(used.len());
+    for row in h.iter_mut() {
+        sorted.clear();
+        sorted.extend(used.iter().map(|&b| row[b]));
+        let m = sorted.len() / 2;
+        sorted.select_nth_unstable_by(m, |a, c| a.partial_cmp(c).unwrap_or(std::cmp::Ordering::Equal));
+        let floor = 1.4 * sorted[m];
+        row.iter_mut().for_each(|v| *v = (*v - floor).max(0.0));
+    }
+    let total: Vec<f32> = h.iter().map(|r| r.iter().sum()).collect();
+    let reference = percentile(&band_total, 0.95).max(1e-9);
+    // 2. Movement: spectral change 40 ms apart.
+    let mut change = vec![0f32; frames];
+    for t in 2..frames {
+        let diff: f32 = (0..VOCAL_BANDS).map(|b| (h[t][b] - h[t - 2][b]).abs()).sum();
+        change[t] = diff / (total[t] + total[t - 2] + 1e-9);
+    }
+    // Centred half-second average.
+    let reach = (VOCAL_FPS * 0.25) as usize;
+    let mut prefix = vec![0f32; frames + 1];
+    for t in 0..frames {
+        prefix[t + 1] = prefix[t] + change[t];
+    }
+    let moving: Vec<f32> = (0..frames)
+        .map(|t| {
+            let (a, b) = (t.saturating_sub(reach), (t + reach + 1).min(frames));
+            (prefix[b] - prefix[a]) / (b - a) as f32
+        })
+        .collect();
+    // 3. Weighted by the tonal share of the band (small for drums and noise) and by level, so
+    //    quiet passages and fades do not count.
+    let score: Vec<f32> = (0..frames)
+        .map(|t| {
+            let tonal = (total[t] / (band_total[t] + 1e-9) / 0.5).min(1.0);
+            let level = (band_total[t] / (0.3 * reference)).min(1.0);
+            moving[t] * tonal * level
+        })
+        .collect();
+    // 10 values per second.
+    let per = (VOCAL_FPS / VOCAL_RATE) as usize;
+    let values = score
+        .chunks(per)
+        .map(|c| {
+            let v = c.iter().sum::<f32>() / c.len() as f32 / VOCAL_FULL_SCALE;
+            (v.clamp(0.0, 1.0) * 255.0).round() as u8
+        })
+        .collect();
+    VocalEnvelope { rate: VOCAL_RATE, values }
+}
+
+// ------------------------------------------------------------------------------------------------
 // Key detection
 // ------------------------------------------------------------------------------------------------
 
@@ -668,6 +810,97 @@ pub fn estimate_key(x: &[f32], rate: u32) -> KeyEstimate {
 
 #[cfg(test)]
 mod tests {
+
+    /// Synthetic arrangement at 128 bpm: drums (kick, snare, hats), optional chord pads that change
+    /// every bar, optional "singer" (harmonic voice, notes every half beat with glides, vibrato,
+    /// syllable envelopes) singing 3 bars then resting 1.
+    fn arrangement(secs: f64, pads: bool, singer: bool, seed: u64) -> Vec<f32> {
+        use std::f64::consts::PI;
+        let sr = ANALYSIS_RATE as f64;
+        let n = (secs * sr) as usize;
+        let beat = 60.0 / 128.0;
+        let mut x = vec![0f32; n];
+        let mut rng = seed | 1;
+        let mut rand = move || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            (rng >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let chords = [[220.0, 261.6, 329.6], [174.6, 220.0, 261.6], [196.0, 246.9, 293.7], [164.8, 196.0, 246.9]];
+        // Melody: a note every half beat, wandering by a few semitones.
+        let mut notes = Vec::new();
+        let mut midi = 62.0f64;
+        let half_beats = (secs / (beat / 2.0)) as usize + 1;
+        for _ in 0..half_beats {
+            midi = (midi + (rand() * 9.0 - 4.0).round()).clamp(55.0, 70.0);
+            notes.push(440.0 * 2f64.powf((midi - 69.0) / 12.0));
+        }
+        let mut phase = 0.0f64;
+        let mut freq = notes[0];
+        for (i, v) in x.iter_mut().enumerate() {
+            let t = i as f64 / sr;
+            let in_beat = t % beat;
+            let beat_i = (t / beat) as usize;
+            let mut s = 0.0;
+            s += 0.7 * (-in_beat * 9.0).exp() * (2.0 * PI * (50.0 + 80.0 * (-in_beat * 30.0).exp()) * in_beat).sin();
+            let noise = rand() * 2.0 - 1.0;
+            if beat_i % 2 == 1 {
+                s += 0.35 * (-in_beat * 18.0).exp() * noise;
+            }
+            s += 0.06 * (-(t % (beat / 2.0)) * 70.0).exp() * noise;
+            if pads {
+                let chord = chords[(t / (4.0 * beat)) as usize % 4];
+                for f in chord {
+                    for h in 1..=4 {
+                        s += 0.05 / h as f64 * (2.0 * PI * f * h as f64 * t).sin();
+                    }
+                }
+            }
+            let bar = (t / (4.0 * beat)) as usize;
+            if singer && bar % 4 != 3 {
+                let hb = (t / (beat / 2.0)) as usize;
+                let target = notes[hb.min(notes.len() - 1)];
+                freq += (target - freq) * 0.004; // glide
+                let vib = 1.0 + 0.012 * (2.0 * PI * 5.5 * t).sin();
+                phase += 2.0 * PI * freq * vib / sr;
+                let in_note = t % (beat / 2.0);
+                let syl = (in_note / 0.02).min(1.0) * (-(in_note) * 3.0).exp() * if in_note > beat / 2.0 - 0.05 { 0.2 } else { 1.0 };
+                let mut voice = 0.0;
+                for h in 1..=8 {
+                    voice += (0.8f64).powi(h - 1) * (phase * h as f64).sin();
+                }
+                s += 0.16 * syl * voice;
+            }
+            *v = (s * 0.8) as f32;
+        }
+        x
+    }
+
+    fn vocal_mean(env: &VocalEnvelope, a: f64, b: f64) -> f64 {
+        let (i, j) = ((a * env.rate) as usize, ((b * env.rate) as usize).min(env.values.len()));
+        env.values[i..j].iter().map(|&v| v as f64 / 255.0).sum::<f64>() / (j - i) as f64
+    }
+
+    #[test]
+    fn vocal_envelope_finds_the_singer_not_the_drums_or_pads() {
+        let bar = 4.0 * 60.0 / 128.0;
+        let secs = 16.0 * bar;
+        let drums = vocal_envelope(&arrangement(secs, false, false, 1), ANALYSIS_RATE);
+        let pads = vocal_envelope(&arrangement(secs, true, false, 2), ANALYSIS_RATE);
+        let sung = vocal_envelope(&arrangement(secs, true, true, 3), ANALYSIS_RATE);
+        assert_eq!(sung.rate, VOCAL_RATE);
+        let whole = |e: &VocalEnvelope| vocal_mean(e, 0.5, secs - 0.5);
+        // Sung bars (0-2 of every 4) vs resting bars (3).
+        let singing: f64 = (0..4).map(|k| vocal_mean(&sung, (4 * k) as f64 * bar + 0.3, (4 * k + 3) as f64 * bar - 0.3)).sum::<f64>() / 4.0;
+        let resting: f64 = (0..4).map(|k| vocal_mean(&sung, (4 * k + 3) as f64 * bar + 0.4, (4 * k + 4) as f64 * bar - 0.4)).sum::<f64>() / 4.0;
+        eprintln!("vocal: drums {:.3} pads {:.3} singing {singing:.3} resting {resting:.3}", whole(&drums), whole(&pads));
+        assert!(whole(&drums) < 0.15, "drums {}", whole(&drums));
+        assert!(whole(&pads) < 0.2, "pads {}", whole(&pads));
+        assert!(singing > 0.5, "singing {singing}");
+        assert!(resting < 0.25, "resting {resting}");
+    }
+
     use super::*;
 
     const SR: u32 = ANALYSIS_RATE;

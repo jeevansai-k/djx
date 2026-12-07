@@ -87,14 +87,17 @@ void main() {
     await tester.enterText(find.widgetWithText(TextField, 'Comment'), 'Sunset set');
     await tester.pumpAndSettle();
     expect(find.text('Sunset set'), findsNWidgets(2), reason: 'field + preview of the written comment');
-    await tester.ensureVisible(find.text('FLAC 24-bit'));
+    await tester.ensureVisible(find.text('Opus'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('FLAC 24-bit'));
+    await tester.tap(find.text('Opus'));
     await tester.pumpAndSettle();
+    expect(find.textContaining('Opus 160 kbps'), findsOneWidget);
     await tester.tap(find.text('Choose folder'));
     await tester.pumpAndSettle();
     expect(choice, isNotNull);
-    expect(choice!.format, djx.ExportFormat.flac);
+    expect(choice!.format, djx.ExportFormat.opus);
+    expect(choice!.sampleRate, 48000, reason: 'Opus is always 48 kHz');
+    expect(choice!.normalizeLoudness, isTrue, reason: 'compressed exports normalise by default');
     expect(choice!.metadata.title, 'Friday');
     expect(choice!.metadata.artist, 'DJ Jeevan');
     expect(choice!.metadata.comment, 'Sunset set');
@@ -115,6 +118,8 @@ void main() {
       bpm: 120,
       beatPeriod: 0.5,
       firstBeat: 0,
+      vocal: Uint8List(0),
+      vocalRate: 10,
     );
     final playhead = ValueNotifier<double?>(20);
     await tester.pumpWidget(

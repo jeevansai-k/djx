@@ -6,11 +6,29 @@ import 'playlist_artwork.dart';
 
 /// What the user chose in the export dialog.
 class ExportChoice {
-  const ExportChoice({required this.format, required this.sampleRate, required this.metadata});
+  const ExportChoice({
+    required this.format,
+    required this.sampleRate,
+    required this.metadata,
+    this.normalizeLoudness = false,
+  });
   final djx.ExportFormat format;
   final int sampleRate;
   final djx.ExportMetadata metadata;
+
+  /// Render at −14 LUFS (streaming loudness).
+  final bool normalizeLoudness;
 }
+
+/// Short format notes shown under the format picker.
+String exportFormatNote(djx.ExportFormat f) => switch (f) {
+  djx.ExportFormat.wav => 'Lossless, 24-bit. Largest files; best for editing or burning.',
+  djx.ExportFormat.flac => 'Lossless, 24-bit, about half the size of WAV.',
+  djx.ExportFormat.mp3 => 'MP3 320 kbps. Plays everywhere; about 140 MB per hour.',
+  djx.ExportFormat.opus => 'Opus 160 kbps, 48 kHz. Smallest files at near-transparent quality.',
+};
+
+bool isLossy(djx.ExportFormat f) => f == djx.ExportFormat.mp3 || f == djx.ExportFormat.opus;
 
 /// Format, sample rate and an optional metadata editor. Every export also gets the DJX credit
 /// line under its comment; the dialog shows exactly what will be written.
@@ -39,6 +57,16 @@ class _ExportDialogState extends State<ExportDialog> {
   var _format = djx.ExportFormat.wav;
   var _rate = 44100;
   var _embedArtwork = true;
+  var _normalize = false;
+
+  /// The user flipped the loudness switch, so format changes stop choosing it for them.
+  var _normalizeTouched = false;
+
+  void _setFormat(djx.ExportFormat f) => setState(() {
+    _format = f;
+    // Compressed files are mostly for streaming/sharing: normalise by default.
+    if (!_normalizeTouched) _normalize = isLossy(f);
+  });
   late final TextEditingController _title = TextEditingController(text: widget.playlist.name);
   final TextEditingController _artist = TextEditingController();
   late final TextEditingController _album = TextEditingController(text: widget.playlist.name);
@@ -87,7 +115,8 @@ class _ExportDialogState extends State<ExportDialog> {
     Navigator.of(context).pop(
       ExportChoice(
         format: _format,
-        sampleRate: _rate,
+        sampleRate: _format == djx.ExportFormat.opus ? 48000 : _rate,
+        normalizeLoudness: _normalize,
         metadata: djx.ExportMetadata(
           title: _title.text,
           artist: _artist.text,
@@ -120,21 +149,42 @@ class _ExportDialogState extends State<ExportDialog> {
               ),
               const SizedBox(height: 16),
               SegmentedButton<djx.ExportFormat>(
+                showSelectedIcon: false,
                 segments: const [
-                  ButtonSegment(value: djx.ExportFormat.wav, label: Text('WAV 24-bit')),
-                  ButtonSegment(value: djx.ExportFormat.flac, label: Text('FLAC 24-bit')),
+                  ButtonSegment(value: djx.ExportFormat.wav, label: Text('WAV')),
+                  ButtonSegment(value: djx.ExportFormat.flac, label: Text('FLAC')),
+                  ButtonSegment(value: djx.ExportFormat.mp3, label: Text('MP3')),
+                  ButtonSegment(value: djx.ExportFormat.opus, label: Text('Opus')),
                 ],
                 selected: {_format},
-                onSelectionChanged: (s) => setState(() => _format = s.first),
+                onSelectionChanged: (s) => _setFormat(s.first),
               ),
+              const SizedBox(height: 6),
+              Text(exportFormatNote(_format), style: DjxText.meta),
               const SizedBox(height: 12),
               SegmentedButton<int>(
-                segments: const [
-                  ButtonSegment(value: 44100, label: Text('44.1 kHz')),
-                  ButtonSegment(value: 48000, label: Text('48 kHz')),
+                showSelectedIcon: false,
+                segments: [
+                  ButtonSegment(value: 44100, label: const Text('44.1 kHz'), enabled: _format != djx.ExportFormat.opus),
+                  const ButtonSegment(value: 48000, label: Text('48 kHz')),
                 ],
-                selected: {_rate},
+                selected: {_format == djx.ExportFormat.opus ? 48000 : _rate},
                 onSelectionChanged: (s) => setState(() => _rate = s.first),
+              ),
+              const SizedBox(height: 4),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                value: _normalize,
+                onChanged: (v) => setState(() {
+                  _normalize = v;
+                  _normalizeTouched = true;
+                }),
+                title: const Text('Normalise loudness (−14 LUFS)', style: DjxText.title),
+                subtitle: const Text(
+                  'Matches Spotify, YouTube and Apple Music. Measures the mix first, so it takes twice as long. '
+                  'Peaks stay below −1 dBTP.',
+                  style: DjxText.meta,
+                ),
               ),
               const SizedBox(height: 8),
               Theme(

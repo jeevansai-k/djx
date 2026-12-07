@@ -283,6 +283,7 @@ void main() {
           outputPath: '${out.path}/E2E Mix.flac',
           format: djx.ExportFormat.flac,
           sampleRate: 44100,
+          normalizeLoudness: false,
           metadata: const djx.ExportMetadata(
             title: 'E2E Mix',
             artist: 'DJX Test',
@@ -301,6 +302,35 @@ void main() {
     expect(last.durationSecs, closeTo(detail.mixDurationSecs, 0.5));
     final cue = await File(last.cuePath!).readAsString();
     expect('TRACK '.allMatches(cue).length, 3);
+
+    // Compressed export, normalised to streaming loudness.
+    _step('export mp3');
+    const tags = djx.ExportMetadata(
+      title: 'E2E Mix',
+      artist: 'DJX Test',
+      album: '',
+      genre: 'DJ Mix',
+      year: '2026',
+      comment: '',
+      embedArtwork: false,
+    );
+    final mp3 = (await djx
+            .exportMix(
+              playlistId: p.id,
+              outputPath: '${out.path}/E2E Mix',
+              format: djx.ExportFormat.mp3,
+              sampleRate: 44100,
+              normalizeLoudness: true,
+              metadata: tags,
+            )
+            .toList())
+        .last;
+    expect(mp3.error, isNull);
+    expect(mp3.audioPath, endsWith('.mp3'));
+    expect(mp3.loudnessLufs, isNotNull);
+    expect(mp3.loudnessLufs!, lessThanOrEqualTo(-13.7), reason: 'never louder than the target');
+    expect(File(mp3.audioPath!).lengthSync(), lessThan(File(last.audioPath!).lengthSync()));
+    expect(await File(mp3.cuePath!).readAsString(), contains('E2E Mix.mp3" MP3'));
 
     await root.delete(recursive: true);
   });

@@ -10,7 +10,7 @@ Below are methods from research and open-source projects, ranked by value for th
 | 2 | Section labels (intro/outro/drop) | Mixing over a drop or a vocal chorus | Medium–high | Model export needed |
 | 3 | Learn transition length + EQ curves from real DJ mixes | "Robotic" fades | High | Offline training, ship a small table |
 | 4 | Stem-aware transitions | Two vocals or two kick lines clashing | High | Needs a separation model |
-| 5 | Vocal-clash check | Vocals overlapping in the blend | Low–medium | Yes |
+| 5 | Vocal-clash check (done) | Vocals overlapping in the blend | Low–medium | Yes |
 | 6 | Better beat/downbeat tracker | Drifting grids on live drums, breaks | Medium | Model export needed |
 | 7 | Mixxx-style intro/outro sections | Silence and long outros eating the mix | Low | Yes |
 | 8 | Learned EQ/fader curves (GAN) | Generic curve shapes | Very high | Research grade |
@@ -50,10 +50,13 @@ DJ.Studio and Mixxx (GSoC 2024 stems) do the same with Demucs (htdemucs: drums/b
 In DJX this means an optional offline separation pass at import (large model, slow on phones),
 then per-stem curves instead of 3-band EQ. Best done as an opt-in "HQ analysis" setting.
 
-## 5. Vocal-clash check (cheap version of 4)
-Estimate vocal presence per beat from the mid band (spectral flatness + harmonic energy in
-300 Hz–3 kHz). If both tracks have vocals in the overlap, Auto shortens the overlap or moves
-the incoming cue past the vocal. No model needed.
+## 5. Vocal-clash check (cheap version of 4) — done
+`analyzer::vocal_envelope`: 36 log bands in 200 Hz–4 kHz, a 180 ms median against drum hits,
+only peaks above each frame's noise floor, and how much that tonal content moves within half a
+second (voices and leads move; pads hold). `mix::choose_cues` picks the outgoing/incoming phrase
+lines with the least vocal overlap; `auto_curves_at` tightens the blend when some remains.
+Calibrated on synthetic audio (drums 0.04, chord pads 0.13, singing 0.53 on a 0–1 scale);
+real-song accuracy still needs checking, and arpeggiated synth leads count as "vocals".
 
 ## 6. Better beat tracking
 CPJKU "Beat This!" (ISMIR 2024) tracks beats and downbeats accurately without a DBN step and is

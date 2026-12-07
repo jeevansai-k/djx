@@ -106,7 +106,7 @@ List<CurveNode> normalizeCurve(List<CurveNode> nodes, double neutral) {
 
 /// Mutable editing model for one transition.
 class TransitionDraft {
-  TransitionDraft(this._curves, {required this.bars, required this.preset, required this.offsetBeats});
+  TransitionDraft(this._curves, {required this.bars, required this.preset, required this.offsetBeats, this.outCueBeat});
 
   factory TransitionDraft.fromSpec(TransitionSpec spec) {
     Map<CurveLane, List<CurveNode>> deck(DeckCurves c) => {
@@ -119,12 +119,16 @@ class TransitionDraft {
       bars: spec.bars,
       preset: spec.preset,
       offsetBeats: spec.incomingOffsetBeats,
+      outCueBeat: spec.outCueBeat,
     );
   }
 
   int bars;
   TransitionPreset preset;
   int offsetBeats;
+
+  /// Hand-placed outgoing cue (beat index in the outgoing track); null lets Auto place it.
+  int? outCueBeat;
   final Map<DeckSide, Map<CurveLane, List<CurveNode>>> _curves;
 
   int get beats => bars * 4;
@@ -145,6 +149,7 @@ class TransitionDraft {
     bars: bars,
     preset: preset,
     offsetBeats: offsetBeats,
+    outCueBeat: outCueBeat,
   );
 
   TransitionSpec toSpec() {
@@ -159,6 +164,7 @@ class TransitionDraft {
       incomingOffsetBeats: offsetBeats,
       outgoing: deck(DeckSide.outgoing),
       incoming: deck(DeckSide.incoming),
+      outCueBeat: outCueBeat,
     );
   }
 
@@ -168,6 +174,7 @@ class TransitionDraft {
     bars = other.bars;
     preset = other.preset;
     offsetBeats = other.offsetBeats;
+    outCueBeat = other.outCueBeat;
     for (final side in DeckSide.values) {
       for (final lane in CurveLane.values) {
         _curves[side]![lane] = other.nodes(side, lane);

@@ -14,6 +14,7 @@
 
 use std::sync::Arc;
 
+use crate::analyzer::VocalEnvelope;
 use crate::api::{CurveNode, DeckCurves, TransitionPreset, TransitionSpec};
 use crate::decoder::DecodedAudio;
 use crate::dsp_graph::{eval_curve, normalize_curve, DeckChain, DeckParams, Limiter, Wsola, NEUTRAL_EQ, NEUTRAL_FX, NEUTRAL_VOLUME};
@@ -116,6 +117,8 @@ pub struct TrackTiming {
     pub profile: Option<Arc<EnergyProfile>>,
     /// Phrase grid found in the music (needs `profile`).
     pub phrases: Option<Arc<PhraseGrid>>,
+    /// Where vocals / lead lines play (tracks analysed before this existed have none yet).
+    pub vocals: Option<Arc<VocalEnvelope>>,
     /// Playlist trim: only `play_start..play_end` of the source is heard.
     pub play_start: f64,
     pub play_end: f64,
@@ -168,6 +171,19 @@ impl TrackTiming {
         }
         self.profile = Some(profile);
         self
+    }
+
+    /// Mean vocal/lead presence (0..1) between two source times, if known.
+    pub fn vocal_level(&self, a: f64, b: f64) -> Option<f64> {
+        let v = self.vocals.as_ref()?;
+        let n = v.values.len() as i64;
+        let i0 = ((a * v.rate).floor() as i64).clamp(0, n);
+        let i1 = ((b * v.rate).ceil() as i64).clamp(0, n);
+        if i1 <= i0 {
+            return Some(0.0);
+        }
+        let sum: f64 = v.values[i0 as usize..i1 as usize].iter().map(|&x| x as f64 / 255.0).sum();
+        Some(sum / (i1 - i0) as f64)
     }
 
     /// The phrase grid when the music clearly shows one.
@@ -237,6 +253,16 @@ pub struct Cue {
     pub phrase: bool,
     /// The outgoing cue is the start of the track's outro (the quiet tail is skipped).
     pub outro: bool,
+}
+
+/// Beats where the outgoing overlap may start: from `not_before` (or the trim start) to the
+/// last beat that still lets the overlap end before the music does.
+pub fn out_cue_range(out: &TrackTiming, bars: u32, not_before: f64) -> (i64, i64) {
+    let nb = (bars * 4) as f64;
+    let end = out.window().1.min(out.duration);
+    let max_start = ((end - out.first_beat - (nb + 0.25) * out.period) / out.period).floor() as i64;
+    let min_start = ((not_before.max(out.play_start) - out.first_beat) / out.period).ceil().max(0.0) as i64;
+    (min_start, max_start)
 }
 
 /// Outgoing cue: where the overlap starts in the outgoing track.
@@ -322,6 +348,94 @@ pub fn default_in_start_beat(inc: &TrackTiming) -> i64 {
     in_start(inc).beat
 }
 
+/// Vocal / lead level from which a bar counts as sung.
+pub const VOCAL_ON: f64 = 0.3;
+
+/// What the vocal check found for a transition.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct VocalCheck {
+    /// Both tracks have vocal data.
+    pub checked: bool,
+    /// Bars of the overlap in which both tracks sing.
+    pub clash_bars: u32,
+    /// The cue points were moved off the first choice to avoid (or reduce) a clash.
+    pub avoided: bool,
+}
+
+/// Bars of the overlap where both tracks have vocals, for given cue beats.
+fn clash_bars(out: &TrackTiming, inc: &TrackTiming, out_beat: i64, in_beat: i64, bars: u32, in_period: f64) -> u32 {
+    let (o0, i0) = (out.beat_time(out_beat), inc.beat_time(in_beat));
+    (0..bars)
+        .filter(|&k| {
+            let (a, b) = (4.0 * k as f64, 4.0 * (k + 1) as f64);
+            let ov = out.vocal_level(o0 + a * out.period, o0 + b * out.period).unwrap_or(0.0);
+            let iv = inc.vocal_level(i0 + a * in_period, i0 + b * in_period).unwrap_or(0.0);
+            ov >= VOCAL_ON && iv >= VOCAL_ON
+        })
+        .count() as u32
+}
+
+/// Both cue points of a transition, chosen together.
+///
+/// Starts from [`out_cue`] (or the user's fixed outgoing cue) and [`in_start`]. When both tracks
+/// would sing over each other during the overlap, it also tries mixing out up to three phrases
+/// earlier and bringing the incoming track in up to two phrases later, and keeps the pair with
+/// the least vocal overlap (small moves preferred). Without vocal data on both tracks the first
+/// choice stands.
+pub fn choose_cues(out: &TrackTiming, inc: &TrackTiming, bars: u32, not_before: f64, out_fixed: Option<i64>) -> (Cue, Cue, VocalCheck) {
+    let nb = (bars * 4) as i64;
+    let auto_out = out_cue(out, bars, not_before);
+    let base_out = match out_fixed {
+        Some(beat) => {
+            // Keep a hand-placed cue where the overlap still fits the track.
+            let (min_start, max_start) = out_cue_range(out, bars, not_before);
+            let beat = beat.clamp(min_start, max_start.max(min_start));
+            let phrase = out.phrase_grid().zip(out.bar_of(beat)).is_some_and(|(g, b)| g.is_boundary(b));
+            Cue { beat, phrase, outro: false }
+        }
+        None => auto_out,
+    };
+    let base_in = in_start(inc);
+    let tm = tempo_match(out, inc);
+    let checked = out.vocals.is_some() && inc.vocals.is_some();
+    let clash = |o: i64, i: i64| clash_bars(out, inc, o, i, bars, tm.in_period);
+    let first = if checked { clash(base_out.beat, base_in.beat) } else { 0 };
+    if !checked || first == 0 {
+        return (base_out, base_in, VocalCheck { checked, clash_bars: first, avoided: false });
+    }
+    // Candidate lines: phrase lines when known, else 8-bar steps.
+    let out_step = 4 * out.phrase_grid().map_or(8, |g| g.length) as i64;
+    let in_step = 4 * inc.phrase_grid().map_or(8, |g| g.length) as i64;
+    let min_out = ((not_before.max(out.play_start) - out.first_beat) / out.period).ceil().max(0.0) as i64;
+    let in_limit = if inc.play_start > 0.0 { inc.play_end } else { inc.duration * 0.5 };
+    let outs: Vec<i64> = if out_fixed.is_some() {
+        vec![base_out.beat]
+    } else {
+        (0..4).map(|k| base_out.beat - k * out_step).filter(|&b| b >= min_out).collect()
+    };
+    let ins: Vec<i64> =
+        (0..3).map(|k| base_in.beat + k * in_step).filter(|&b| k_ok(inc, b, nb, in_limit) || b == base_in.beat).collect();
+    let mut best = (base_out.beat, base_in.beat, first, f64::MAX);
+    for (oi, &o) in outs.iter().enumerate() {
+        for (ii, &i) in ins.iter().enumerate() {
+            let c = clash(o, i);
+            let cost = 4.0 * c as f64 + 0.6 * oi as f64 + 0.9 * ii as f64;
+            if cost < best.3 {
+                best = (o, i, c, cost);
+            }
+        }
+    }
+    let (o, i, c, _) = best;
+    let out_cue = if o == base_out.beat { base_out } else { Cue { beat: o, phrase: base_out.phrase, outro: false } };
+    let in_cue = if i == base_in.beat { base_in } else { Cue { beat: i, phrase: base_in.phrase, outro: false } };
+    (out_cue, in_cue, VocalCheck { checked, clash_bars: c, avoided: c < first })
+}
+
+/// The incoming overlap starting at `beat` ends before `limit` seconds.
+fn k_ok(inc: &TrackTiming, beat: i64, overlap_beats: i64, limit: f64) -> bool {
+    inc.beat_time(beat + overlap_beats) < limit
+}
+
 /// Resolved timing of one transition.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TransitionGeometry {
@@ -341,14 +455,16 @@ pub struct TransitionGeometry {
     pub phrase_beats: i32,
     /// The outgoing track is mixed out at the start of its outro.
     pub outro_cue: bool,
+    /// Where Auto would put the outgoing cue (before any hand-placed one).
+    pub auto_out_cue_beat: i64,
+    pub vocal: VocalCheck,
 }
 
 impl TransitionGeometry {
     pub fn new(out: &TrackTiming, inc: &TrackTiming, spec: &TransitionSpec, not_before: f64) -> Self {
         let bars = snap_bars(spec.bars);
         let tm = tempo_match(out, inc);
-        let oc = out_cue(out, bars, not_before);
-        let ic = in_start(inc);
+        let (oc, ic, vocal) = choose_cues(out, inc, bars, not_before, spec.out_cue_beat);
         let in_cue = inc.beat_time(ic.beat) - spec.incoming_offset_beats as f64 * tm.in_period;
         Self {
             bars,
@@ -364,6 +480,8 @@ impl TransitionGeometry {
             phrase_cues: oc.phrase && ic.phrase,
             phrase_beats: inc.phrase_grid().map_or(32, |g| 4 * g.length as i32),
             outro_cue: oc.outro,
+            auto_out_cue_beat: if spec.out_cue_beat.is_some() { out_cue(out, bars, not_before).beat } else { oc.beat },
+            vocal,
         }
     }
 
@@ -507,10 +625,24 @@ pub fn choose_swap_bar(bars: usize, energy: Option<(&[f64], &[f64])>) -> usize {
 ///   eased in under the outgoing track; on a key clash it stays out until two bars before the swap.
 /// * **Outgoing volume**: a thin outro is held longer; a dense one drops quickly after the swap;
 ///   on a clash it is gone two bars after the swap.
+/// * **Vocals**: when both tracks would still sing over each other (see [`choose_cues`]), the
+///   incoming track waits until a bar before the swap and the outgoing one is gone a bar after it.
 /// * **Filters**: the outgoing track is thinned with a high-pass sweep whose depth grows with the
 ///   tempo gap (and key clash); a clashing incoming track is low-passed until the swap to keep
 ///   its harmony out of the way; a big tempo gap high-passes the incoming intro slightly.
 pub fn auto_curves(out: &TrackTiming, inc: &TrackTiming, bars: u32, offset: i32) -> (DeckCurves, DeckCurves) {
+    auto_curves_at(out, inc, bars, offset, None)
+}
+
+/// [`auto_curves`] for a transition whose outgoing cue may be placed by hand. When both tracks
+/// still sing over each other, the blend is tightened so the voices share at most about two bars.
+pub fn auto_curves_at(
+    out: &TrackTiming,
+    inc: &TrackTiming,
+    bars: u32,
+    offset: i32,
+    out_cue_beat: Option<i64>,
+) -> (DeckCurves, DeckCurves) {
     let bars = snap_bars(bars);
     let b = bars as usize;
     let compat = camelot_score(&out.camelot, &inc.camelot);
@@ -522,8 +654,10 @@ pub fn auto_curves(out: &TrackTiming, inc: &TrackTiming, bars: u32, offset: i32)
         incoming_offset_beats: offset,
         outgoing: DeckCurves::default(),
         incoming: DeckCurves::default(),
+        out_cue_beat,
     };
     let geo = TransitionGeometry::new(out, inc, &probe, 0.0);
+    let vocal_clash = geo.vocal.clash_bars > 0;
     let energy = match (out.bar_energy(|p| geo.out_src(p), b), inc.bar_energy(|p| geo.in_src(p), b)) {
         (Some(o), Some(i)) => Some((o, i)),
         _ => None,
@@ -538,6 +672,8 @@ pub fn auto_curves(out: &TrackTiming, inc: &TrackTiming, bars: u32, offset: i32)
 
     let in_vol = if clash {
         curve(&[(0.0, 0.0, false), ((xs - 2.0 * bar).max(0.0), 0.0, false), (xs, 1.0, false), (1.0, 1.0, false)])
+    } else if vocal_clash {
+        curve(&[(0.0, 0.0, false), ((xs - bar).max(0.0), 0.0, false), (xs, 1.0, false), (1.0, 1.0, false)])
     } else if in_dense < 0.55 {
         curve(&[(0.0, 0.0, false), ((xs * 0.4).max(bar.min(xs)), 1.0, false), (1.0, 1.0, false)])
     } else {
@@ -545,6 +681,8 @@ pub fn auto_curves(out: &TrackTiming, inc: &TrackTiming, bars: u32, offset: i32)
     };
     let out_vol = if clash {
         curve(&[(0.0, 1.0, false), (xs, 1.0, false), ((xs + 2.0 * bar).min(1.0), 0.0, false), (1.0, 0.0, false)])
+    } else if vocal_clash {
+        curve(&[(0.0, 1.0, false), (xs, 1.0, false), ((xs + bar).min(1.0), 0.0, false), (1.0, 0.0, false)])
     } else if out_tail < 0.55 {
         curve(&[(0.0, 1.0, false), (xs, 1.0, false), (xs + 0.5 * (1.0 - xs), 0.85, false), (1.0, 0.0, false)])
     } else {
@@ -586,6 +724,7 @@ pub fn preset_curves(
     inc: &TrackTiming,
     bars: u32,
     offset: i32,
+    out_cue_beat: Option<i64>,
 ) -> (DeckCurves, DeckCurves) {
     match preset {
         TransitionPreset::Fade => (
@@ -604,7 +743,7 @@ pub fn preset_curves(
                 fx: flat(NEUTRAL_FX),
             },
         ),
-        TransitionPreset::Auto => auto_curves(out, inc, bars, offset),
+        TransitionPreset::Auto => auto_curves_at(out, inc, bars, offset, out_cue_beat),
         TransitionPreset::Custom => (neutral_curves(), neutral_curves()),
     }
 }
@@ -614,9 +753,21 @@ pub fn neutral_curves() -> DeckCurves {
 }
 
 pub fn build_spec(preset: TransitionPreset, out: &TrackTiming, inc: &TrackTiming, bars: u32, offset: i32) -> TransitionSpec {
+    build_spec_at(preset, out, inc, bars, offset, None)
+}
+
+/// [`build_spec`] with an optional hand-placed outgoing cue (Auto shapes its curves for it).
+pub fn build_spec_at(
+    preset: TransitionPreset,
+    out: &TrackTiming,
+    inc: &TrackTiming,
+    bars: u32,
+    offset: i32,
+    out_cue_beat: Option<i64>,
+) -> TransitionSpec {
     let bars = snap_bars(bars);
-    let (o, i) = preset_curves(preset, out, inc, bars, offset);
-    TransitionSpec { bars, preset, incoming_offset_beats: offset, outgoing: o, incoming: i }
+    let (o, i) = preset_curves(preset, out, inc, bars, offset, out_cue_beat);
+    TransitionSpec { bars, preset, incoming_offset_beats: offset, outgoing: o, incoming: i, out_cue_beat }
 }
 
 pub fn default_spec(out: &TrackTiming, inc: &TrackTiming) -> TransitionSpec {
@@ -1194,6 +1345,7 @@ pub(crate) mod tests {
             content_end: duration,
             profile: None,
             phrases: None,
+            vocals: None,
             play_start: 0.0,
             play_end: duration,
         }
@@ -1469,6 +1621,76 @@ pub(crate) mod tests {
         assert_eq!(in_start(&flat).beat, flat.downbeat_phase as i64);
         let g = TransitionGeometry::new(&out, &flat, &build_spec(TransitionPreset::Auto, &out, &flat, 4, 0), 0.0);
         assert!(!g.phrase_aligned(0));
+    }
+
+    /// Attach a vocal envelope: bars where `sings(bar)` is true are fully sung.
+    fn with_vocals(mut t: TrackTiming, sings: impl Fn(usize) -> bool) -> TrackTiming {
+        let rate = 10.0;
+        let bar0 = t.beat_time(t.downbeat_phase as i64);
+        let values = (0..(t.duration * rate) as usize)
+            .map(|i| {
+                let s = i as f64 / rate;
+                let bar = ((s - bar0) / (4.0 * t.period)).floor();
+                if bar >= 0.0 && sings(bar as usize) { 230 } else { 10 }
+            })
+            .collect();
+        t.vocals = Some(Arc::new(VocalEnvelope { rate, values }));
+        t
+    }
+
+    #[test]
+    fn vocals_steer_the_cue_points() {
+        // Outgoing sings through its last three phrases (no outro); the incoming sings in its
+        // first phrase (bars 2..10) but not the next one.
+        let out = with_vocals(phrased_track(124.0, 0, 96), |b| b >= 72);
+        let inc = with_vocals(phrased_track(124.0, 2, 96), |b| (2..10).contains(&b));
+        let plain = (out_cue(&out, 4, 0.0), in_start(&inc));
+        let (oc, ic, v) = choose_cues(&out, &inc, 4, 0.0, None);
+        assert!(v.checked && v.avoided, "{v:?}");
+        assert_eq!(v.clash_bars, 0);
+        // Cheapest fix: the incoming enters one phrase later; the outgoing cue stays.
+        assert_eq!(oc, plain.0);
+        assert_eq!(inc.bar_of(ic.beat), Some(10));
+        assert!(ic.phrase, "still on a phrase line");
+
+        // No vocal data on one side: nothing to check, first choices stand.
+        let silent = TrackTiming { vocals: None, ..inc.clone() };
+        let (oc2, ic2, v2) = choose_cues(&out, &silent, 4, 0.0, None);
+        assert!(!v2.checked);
+        assert_eq!((oc2, ic2), plain);
+
+        // Both sing everywhere: unavoidable, so Auto tightens the blend around the swap.
+        let out_all = with_vocals(phrased_track(124.0, 0, 96), |_| true);
+        let inc_all = with_vocals(phrased_track(124.0, 2, 96), |_| true);
+        let g = TransitionGeometry::new(&out_all, &inc_all, &build_spec(TransitionPreset::Auto, &out_all, &inc_all, 8, 0), 0.0);
+        assert_eq!(g.vocal.clash_bars, 8);
+        let (o, i) = auto_curves(&out_all, &inc_all, 8, 0);
+        let swap = i.eq.iter().find(|n| n.y >= 1.0).map(|n| n.x).unwrap();
+        assert_eq!(deck_params(&i, swap - 0.2).volume, 0.0, "incoming waits until a bar before the swap");
+        assert_eq!(deck_params(&o, swap + 0.2).volume, 0.0, "outgoing gone a bar after it");
+    }
+
+    #[test]
+    fn a_hand_placed_out_cue_is_used_and_clamped() {
+        let out = phrased_track(120.0, 3, 107);
+        let inc = phrased_track(120.0, 2, 96);
+        let auto = out_cue(&out, 4, 0.0);
+        let mine = out.downbeat_phase as i64 + 4 * 59; // bar 59: a phrase line (59 = 3 + 7*8)
+        let spec = build_spec_at(TransitionPreset::Auto, &out, &inc, 4, 0, Some(mine));
+        assert_eq!(spec.out_cue_beat, Some(mine));
+        let g = TransitionGeometry::new(&out, &inc, &spec, 0.0);
+        assert_eq!(g.out_cue_beat, mine);
+        assert_eq!(g.auto_out_cue_beat, auto.beat);
+        assert!(g.phrase_cues);
+        // Out of range: clamped so the overlap still fits.
+        let (lo, hi) = out_cue_range(&out, 4, 0.0);
+        for (wanted, expect) in [(100_000, hi), (-50, lo)] {
+            let s = TransitionSpec { out_cue_beat: Some(wanted), ..spec.clone() };
+            assert_eq!(TransitionGeometry::new(&out, &inc, &s, 0.0).out_cue_beat, expect);
+        }
+        // The playlist plan follows the hand-placed cue too.
+        let plan = MixPlan::playlist(vec![plan_track(1, out.clone()), plan_track(2, inc.clone())], vec![spec]);
+        assert_eq!(plan.transitions[0].geo.out_cue_beat, mine);
     }
 
     #[test]

@@ -12,6 +12,7 @@ import '../theme/djx_theme.dart';
 import '../theme/glass.dart';
 import '../widgets/automation_curve_layer.dart';
 import '../widgets/cover_art.dart';
+import '../widgets/mix_out_overview.dart';
 import '../widgets/preset_selector_bar.dart';
 import '../widgets/stacked_waveform_painter.dart';
 import '../widgets/transition_badge.dart';
@@ -52,6 +53,9 @@ class _TransitionEditorScreenState extends State<TransitionEditorScreen> with Si
 
   /// Set between pressing play and the engine confirming, so the pill reacts instantly.
   bool _starting = false;
+
+  /// Mix-out being dragged / just placed, until the next view from Rust arrives.
+  int? _liveCue;
 
   /// Transient "8 bars" read-out while pinching.
   final ValueNotifier<String?> _barsHud = ValueNotifier(null);
@@ -208,7 +212,12 @@ class _TransitionEditorScreenState extends State<TransitionEditorScreen> with Si
     _dirty = false;
     try {
       final v = await djx.saveTransition(playlistId: widget.playlistId, index: widget.index, spec: draft.toSpec());
-      if (mounted) setState(() => _view = v);
+      if (mounted) {
+        setState(() {
+          _view = v;
+          _liveCue = null;
+        });
+      }
     } catch (e) {
       _c.toast('Could not save transition: $e');
     }
@@ -219,10 +228,48 @@ class _TransitionEditorScreenState extends State<TransitionEditorScreen> with Si
     if (draft == null) return;
     try {
       final v = await djx.previewTransition(playlistId: widget.playlistId, index: widget.index, spec: draft.toSpec());
-      if (mounted) setState(() => _view = v);
+      if (mounted) {
+        setState(() {
+          _view = v;
+          _liveCue = null;
+        });
+      }
     } catch (e) {
       _c.toast('$e');
     }
+  }
+
+  /// Outgoing cue beat on screen (follows a drag at once, before Rust has answered).
+  int _cueBeat(djx.TransitionView v) => _liveCue ?? v.outCueBeat;
+
+  /// Outgoing source time at master beat 0.
+  double _outCueSecs(djx.TransitionView v) => v.outFirstBeat + _cueBeat(v) * v.outBeatPeriod;
+
+  /// Place the mix-out by hand (`null` hands it back to Auto). Auto/Fade/Rise curves are rebuilt
+  /// for the new spot.
+  void _setOutCue(int? beat) {
+    final draft = _draft;
+    final view = _view;
+    if (draft == null || view == null) return;
+    draft.outCueBeat = beat;
+    setState(() => _liveCue = beat ?? view.autoOutCueBeat);
+    if (draft.preset != djx.TransitionPreset.custom) {
+      try {
+        draft.applySpec(
+          djx.buildPreset(
+            playlistId: widget.playlistId,
+            index: widget.index,
+            preset: draft.preset,
+            bars: draft.bars,
+            incomingOffsetBeats: draft.offsetBeats,
+            outCueBeat: beat,
+          ),
+        );
+      } catch (e) {
+        _c.toast('$e');
+      }
+    }
+    _changed(geometry: true);
   }
 
   /// Incoming source time at master beat 0 for a slip offset (local, so dragging is instant).
@@ -250,6 +297,7 @@ class _TransitionEditorScreenState extends State<TransitionEditorScreen> with Si
             preset: draft.preset,
             bars: bars,
             incomingOffsetBeats: draft.offsetBeats,
+            outCueBeat: draft.outCueBeat,
           ),
         );
       } catch (e) {
@@ -304,6 +352,7 @@ class _TransitionEditorScreenState extends State<TransitionEditorScreen> with Si
           preset: preset,
           bars: draft.bars,
           incomingOffsetBeats: draft.offsetBeats,
+          outCueBeat: draft.outCueBeat,
         ),
       );
       _changed();
@@ -377,7 +426,7 @@ class _TransitionEditorScreenState extends State<TransitionEditorScreen> with Si
         children: [
           _Header(
             track: view.fromTrack,
-            cueSecs: view.outCueSecs,
+            cueSecs: _outCueSecs(view),
             fine: _fine,
             onBack: () => Navigator.of(context).maybePop(),
             onToggleFine: () => setState(() => _fine = !_fine),
@@ -393,6 +442,20 @@ class _TransitionEditorScreenState extends State<TransitionEditorScreen> with Si
             onSnap: () => setState(() => _snap = !_snap),
             onStepMode: () => setState(() => _stepMode = !_stepMode),
             onReset: _reset,
+          ),
+          const SizedBox(height: 10),
+          MixOutOverview(
+            wave: _outWave,
+            duration: view.fromTrack.durationSecs,
+            grid: MixOutGrid.of(view),
+            cueBeat: _cueBeat(view),
+            autoBeat: view.autoOutCueBeat,
+            fixed: draft.outCueBeat != null,
+            overlapBeats: draft.beats,
+            snapToPhrases: _snap,
+            onChanged: (b) => setState(() => _liveCue = b),
+            onCommit: _setOutCue,
+            onAuto: () => _setOutCue(null),
           ),
           const SizedBox(height: 10),
           Expanded(
@@ -412,7 +475,7 @@ class _TransitionEditorScreenState extends State<TransitionEditorScreen> with Si
                               beats: draft.beats,
                               outgoing: WaveformLane(
                                 data: _outWave,
-                                cueSecs: view.outCueSecs,
+                                cueSecs: _outCueSecs(view),
                                 secsPerBeat: view.outBeatPeriod,
                               ),
                               incoming: WaveformLane(
@@ -663,6 +726,10 @@ class _Toolbar extends StatelessWidget {
             const SizedBox(width: 12),
             PhraseStatus(phraseBeats: view.phraseBeats, offsetBeats: offsetBeats),
           ],
+          if (view.vocalChecked) ...[
+            const SizedBox(width: 12),
+            VocalStatus(clashBars: view.vocalClashBars, avoided: view.vocalAvoided),
+          ],
           if (view.outroCue) ...[
             const SizedBox(width: 12),
             const Tooltip(
@@ -672,6 +739,46 @@ class _Toolbar extends StatelessWidget {
               child: Text('Mixes out at the outro', style: DjxText.meta),
             ),
           ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Whether the two tracks' vocals (or lead lines) overlap in the blend.
+class VocalStatus extends StatelessWidget {
+  const VocalStatus({super.key, required this.clashBars, required this.avoided});
+  final int clashBars;
+  final bool avoided;
+
+  @override
+  Widget build(BuildContext context) {
+    final clear = clashBars == 0;
+    final color = clear ? DjxColors.accent : DjxColors.eq;
+    final String label;
+    final String tip;
+    if (clear) {
+      label = avoided ? 'Vocals kept apart' : 'No vocal clash';
+      tip = avoided
+          ? 'Both tracks sing near this transition, so Auto moved the cue points to keep the voices apart.'
+          : 'The two tracks do not sing over each other in this blend.';
+    } else {
+      label = 'Vocals overlap $clashBars bar${clashBars == 1 ? '' : 's'}';
+      tip =
+          'Both tracks sing during the blend. Auto keeps the overlap short around the swap; move the '
+          'mix-out (above the waveforms) to a part without vocals to avoid it.';
+    }
+    return Tooltip(
+      message: tip,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(clear ? Icons.record_voice_over_rounded : Icons.voice_over_off_rounded, size: 14, color: color),
+          const SizedBox(width: 5),
+          Text(
+            label,
+            style: DjxText.meta.copyWith(color: color, fontWeight: FontWeight.w700),
+          ),
         ],
       ),
     );

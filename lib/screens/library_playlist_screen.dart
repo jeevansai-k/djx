@@ -175,7 +175,13 @@ class _LibraryPlaylistScreenState extends State<LibraryPlaylistScreen> {
     if (choice == null) return;
     final folder = await _c.chooseExportFolder();
     if (folder == null) return;
-    await _c.exportMix(folder: folder, format: choice.format, sampleRate: choice.sampleRate, metadata: choice.metadata);
+    await _c.exportMix(
+      folder: folder,
+      format: choice.format,
+      sampleRate: choice.sampleRate,
+      metadata: choice.metadata,
+      normalizeLoudness: choice.normalizeLoudness,
+    );
     if (!mounted) return;
     await showDialog<void>(
       context: context,
@@ -193,13 +199,21 @@ class _LibraryPlaylistScreenState extends State<LibraryPlaylistScreen> {
                 if (!done) ...[
                   LinearProgressIndicator(value: p?.progress),
                   const SizedBox(height: 8),
-                  Text('${((p?.progress ?? 0) * 100).toStringAsFixed(0)}%', style: DjxText.meta),
+                  Text(
+                    '${((p?.progress ?? 0) * 100).toStringAsFixed(0)}%'
+                    '${(p?.normalizing ?? false) ? ((p?.progress ?? 0) < 0.5 ? ' · measuring loudness' : ' · writing at −14 LUFS') : ''}',
+                    style: DjxText.meta,
+                  ),
                 ] else if (p?.error != null)
                   Text(p!.error!, style: const TextStyle(color: DjxColors.danger))
                 else ...[
                   SelectableText(p?.audioPath ?? '', style: DjxText.subtitle),
                   const SizedBox(height: 6),
                   SelectableText(p?.cuePath ?? '', style: DjxText.meta),
+                  if (p?.loudnessLufs != null) ...[
+                    const SizedBox(height: 10),
+                    Text('Loudness ${p!.loudnessLufs!.toStringAsFixed(1)} LUFS', style: DjxText.meta),
+                  ],
                 ],
               ],
             ),

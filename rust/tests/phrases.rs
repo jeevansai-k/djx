@@ -91,6 +91,7 @@ fn cue_points_land_on_the_sections_of_analysed_audio() {
         content_end: a.duration_secs,
         profile: None,
         phrases: None,
+        vocals: None,
         play_start: 0.0,
         play_end: a.duration_secs,
     }

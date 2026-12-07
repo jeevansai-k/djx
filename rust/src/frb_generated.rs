@@ -153,6 +153,7 @@ fn wire__crate__api__build_preset_impl(
             let api_preset = <crate::api::TransitionPreset>::sse_decode(&mut deserializer);
             let api_bars = <u32>::sse_decode(&mut deserializer);
             let api_incoming_offset_beats = <i32>::sse_decode(&mut deserializer);
+            let api_out_cue_beat = <Option<i64>>::sse_decode(&mut deserializer);
             deserializer.end();
             transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
                 (move || {
@@ -162,6 +163,7 @@ fn wire__crate__api__build_preset_impl(
                         api_preset,
                         api_bars,
                         api_incoming_offset_beats,
+                        api_out_cue_beat,
                     )?;
                     std::result::Result::Ok(output_ok)
                 })(),
@@ -460,6 +462,7 @@ fn wire__crate__api__export_mix_impl(
             let api_output_path = <String>::sse_decode(&mut deserializer);
             let api_format = <crate::api::ExportFormat>::sse_decode(&mut deserializer);
             let api_sample_rate = <u32>::sse_decode(&mut deserializer);
+            let api_normalize_loudness = <bool>::sse_decode(&mut deserializer);
             let api_metadata = <crate::api::ExportMetadata>::sse_decode(&mut deserializer);
             let api_sink = <StreamSink<
                 crate::api::ExportEvent,
@@ -474,6 +477,7 @@ fn wire__crate__api__export_mix_impl(
                             api_output_path,
                             api_format,
                             api_sample_rate,
+                            api_normalize_loudness,
                             api_metadata,
                             api_sink,
                         )?;
@@ -1798,6 +1802,8 @@ impl SseDecode for crate::api::ExportEvent {
         let mut var_cuePath = <Option<String>>::sse_decode(deserializer);
         let mut var_durationSecs = <f64>::sse_decode(deserializer);
         let mut var_error = <Option<String>>::sse_decode(deserializer);
+        let mut var_loudnessLufs = <Option<f64>>::sse_decode(deserializer);
+        let mut var_gainDb = <f64>::sse_decode(deserializer);
         return crate::api::ExportEvent {
             progress: var_progress,
             done: var_done,
@@ -1805,6 +1811,8 @@ impl SseDecode for crate::api::ExportEvent {
             cue_path: var_cuePath,
             duration_secs: var_durationSecs,
             error: var_error,
+            loudness_lufs: var_loudnessLufs,
+            gain_db: var_gainDb,
         };
     }
 }
@@ -1816,6 +1824,8 @@ impl SseDecode for crate::api::ExportFormat {
         return match inner {
             0 => crate::api::ExportFormat::Wav,
             1 => crate::api::ExportFormat::Flac,
+            2 => crate::api::ExportFormat::Mp3,
+            3 => crate::api::ExportFormat::Opus,
             _ => unreachable!("Invalid variant for ExportFormat: {}", inner),
         };
     }
@@ -2045,6 +2055,28 @@ impl SseDecode for Option<String> {
     }
 }
 
+impl SseDecode for Option<f64> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<f64>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<i64> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<i64>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for crate::api::PlaybackMode {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -2216,12 +2248,14 @@ impl SseDecode for crate::api::TransitionSpec {
         let mut var_incomingOffsetBeats = <i32>::sse_decode(deserializer);
         let mut var_outgoing = <crate::api::DeckCurves>::sse_decode(deserializer);
         let mut var_incoming = <crate::api::DeckCurves>::sse_decode(deserializer);
+        let mut var_outCueBeat = <Option<i64>>::sse_decode(deserializer);
         return crate::api::TransitionSpec {
             bars: var_bars,
             preset: var_preset,
             incoming_offset_beats: var_incomingOffsetBeats,
             outgoing: var_outgoing,
             incoming: var_incoming,
+            out_cue_beat: var_outCueBeat,
         };
     }
 }
@@ -2273,6 +2307,18 @@ impl SseDecode for crate::api::TransitionView {
         let mut var_phraseCues = <bool>::sse_decode(deserializer);
         let mut var_phraseBeats = <i32>::sse_decode(deserializer);
         let mut var_outroCue = <bool>::sse_decode(deserializer);
+        let mut var_outCueBeat = <i64>::sse_decode(deserializer);
+        let mut var_autoOutCueBeat = <i64>::sse_decode(deserializer);
+        let mut var_outCueFixed = <bool>::sse_decode(deserializer);
+        let mut var_outCueMinBeat = <i64>::sse_decode(deserializer);
+        let mut var_outCueMaxBeat = <i64>::sse_decode(deserializer);
+        let mut var_outFirstBeat = <f64>::sse_decode(deserializer);
+        let mut var_outDownbeatPhase = <u32>::sse_decode(deserializer);
+        let mut var_outPhraseBars = <u32>::sse_decode(deserializer);
+        let mut var_outPhraseOffset = <u32>::sse_decode(deserializer);
+        let mut var_vocalChecked = <bool>::sse_decode(deserializer);
+        let mut var_vocalClashBars = <u32>::sse_decode(deserializer);
+        let mut var_vocalAvoided = <bool>::sse_decode(deserializer);
         return crate::api::TransitionView {
             playlist_id: var_playlistId,
             index: var_index,
@@ -2292,6 +2338,18 @@ impl SseDecode for crate::api::TransitionView {
             phrase_cues: var_phraseCues,
             phrase_beats: var_phraseBeats,
             outro_cue: var_outroCue,
+            out_cue_beat: var_outCueBeat,
+            auto_out_cue_beat: var_autoOutCueBeat,
+            out_cue_fixed: var_outCueFixed,
+            out_cue_min_beat: var_outCueMinBeat,
+            out_cue_max_beat: var_outCueMaxBeat,
+            out_first_beat: var_outFirstBeat,
+            out_downbeat_phase: var_outDownbeatPhase,
+            out_phrase_bars: var_outPhraseBars,
+            out_phrase_offset: var_outPhraseOffset,
+            vocal_checked: var_vocalChecked,
+            vocal_clash_bars: var_vocalClashBars,
+            vocal_avoided: var_vocalAvoided,
         };
     }
 }
@@ -2343,6 +2401,8 @@ impl SseDecode for crate::api::WaveformData {
         let mut var_bpm = <f64>::sse_decode(deserializer);
         let mut var_beatPeriod = <f64>::sse_decode(deserializer);
         let mut var_firstBeat = <f64>::sse_decode(deserializer);
+        let mut var_vocal = <Vec<u8>>::sse_decode(deserializer);
+        let mut var_vocalRate = <f64>::sse_decode(deserializer);
         return crate::api::WaveformData {
             track_id: var_trackId,
             peaks_per_second: var_peaksPerSecond,
@@ -2355,6 +2415,8 @@ impl SseDecode for crate::api::WaveformData {
             bpm: var_bpm,
             beat_period: var_beatPeriod,
             first_beat: var_firstBeat,
+            vocal: var_vocal,
+            vocal_rate: var_vocalRate,
         };
     }
 }
@@ -2512,6 +2574,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::ExportEvent {
             self.cue_path.into_into_dart().into_dart(),
             self.duration_secs.into_into_dart().into_dart(),
             self.error.into_into_dart().into_dart(),
+            self.loudness_lufs.into_into_dart().into_dart(),
+            self.gain_db.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -2528,6 +2592,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::ExportFormat {
         match self {
             Self::Wav => 0.into_dart(),
             Self::Flac => 1.into_dart(),
+            Self::Mp3 => 2.into_dart(),
+            Self::Opus => 3.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -2782,6 +2848,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::TransitionSpec {
             self.incoming_offset_beats.into_into_dart().into_dart(),
             self.outgoing.into_into_dart().into_dart(),
             self.incoming.into_into_dart().into_dart(),
+            self.out_cue_beat.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -2839,6 +2906,18 @@ impl flutter_rust_bridge::IntoDart for crate::api::TransitionView {
             self.phrase_cues.into_into_dart().into_dart(),
             self.phrase_beats.into_into_dart().into_dart(),
             self.outro_cue.into_into_dart().into_dart(),
+            self.out_cue_beat.into_into_dart().into_dart(),
+            self.auto_out_cue_beat.into_into_dart().into_dart(),
+            self.out_cue_fixed.into_into_dart().into_dart(),
+            self.out_cue_min_beat.into_into_dart().into_dart(),
+            self.out_cue_max_beat.into_into_dart().into_dart(),
+            self.out_first_beat.into_into_dart().into_dart(),
+            self.out_downbeat_phase.into_into_dart().into_dart(),
+            self.out_phrase_bars.into_into_dart().into_dart(),
+            self.out_phrase_offset.into_into_dart().into_dart(),
+            self.vocal_checked.into_into_dart().into_dart(),
+            self.vocal_clash_bars.into_into_dart().into_dart(),
+            self.vocal_avoided.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -2881,6 +2960,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::WaveformData {
             self.bpm.into_into_dart().into_dart(),
             self.beat_period.into_into_dart().into_dart(),
             self.first_beat.into_into_dart().into_dart(),
+            self.vocal.into_into_dart().into_dart(),
+            self.vocal_rate.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -2995,6 +3076,8 @@ impl SseEncode for crate::api::ExportEvent {
         <Option<String>>::sse_encode(self.cue_path, serializer);
         <f64>::sse_encode(self.duration_secs, serializer);
         <Option<String>>::sse_encode(self.error, serializer);
+        <Option<f64>>::sse_encode(self.loudness_lufs, serializer);
+        <f64>::sse_encode(self.gain_db, serializer);
     }
 }
 
@@ -3005,6 +3088,8 @@ impl SseEncode for crate::api::ExportFormat {
             match self {
                 crate::api::ExportFormat::Wav => 0,
                 crate::api::ExportFormat::Flac => 1,
+                crate::api::ExportFormat::Mp3 => 2,
+                crate::api::ExportFormat::Opus => 3,
                 _ => {
                     unimplemented!("");
                 }
@@ -3199,6 +3284,26 @@ impl SseEncode for Option<String> {
     }
 }
 
+impl SseEncode for Option<f64> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <f64>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<i64> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <i64>::sse_encode(value, serializer);
+        }
+    }
+}
+
 impl SseEncode for crate::api::PlaybackMode {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -3320,6 +3425,7 @@ impl SseEncode for crate::api::TransitionSpec {
         <i32>::sse_encode(self.incoming_offset_beats, serializer);
         <crate::api::DeckCurves>::sse_encode(self.outgoing, serializer);
         <crate::api::DeckCurves>::sse_encode(self.incoming, serializer);
+        <Option<i64>>::sse_encode(self.out_cue_beat, serializer);
     }
 }
 
@@ -3359,6 +3465,18 @@ impl SseEncode for crate::api::TransitionView {
         <bool>::sse_encode(self.phrase_cues, serializer);
         <i32>::sse_encode(self.phrase_beats, serializer);
         <bool>::sse_encode(self.outro_cue, serializer);
+        <i64>::sse_encode(self.out_cue_beat, serializer);
+        <i64>::sse_encode(self.auto_out_cue_beat, serializer);
+        <bool>::sse_encode(self.out_cue_fixed, serializer);
+        <i64>::sse_encode(self.out_cue_min_beat, serializer);
+        <i64>::sse_encode(self.out_cue_max_beat, serializer);
+        <f64>::sse_encode(self.out_first_beat, serializer);
+        <u32>::sse_encode(self.out_downbeat_phase, serializer);
+        <u32>::sse_encode(self.out_phrase_bars, serializer);
+        <u32>::sse_encode(self.out_phrase_offset, serializer);
+        <bool>::sse_encode(self.vocal_checked, serializer);
+        <u32>::sse_encode(self.vocal_clash_bars, serializer);
+        <bool>::sse_encode(self.vocal_avoided, serializer);
     }
 }
 
@@ -3404,6 +3522,8 @@ impl SseEncode for crate::api::WaveformData {
         <f64>::sse_encode(self.bpm, serializer);
         <f64>::sse_encode(self.beat_period, serializer);
         <f64>::sse_encode(self.first_beat, serializer);
+        <Vec<u8>>::sse_encode(self.vocal, serializer);
+        <f64>::sse_encode(self.vocal_rate, serializer);
     }
 }
 

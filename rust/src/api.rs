@@ -1,6 +1,6 @@
 //! flutter_rust_bridge v2 public API. Everything the Flutter UI does goes through here.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -10,7 +10,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use flutter_rust_bridge::frb;
 use serde::{Deserialize, Serialize};
 
-use crate::analyzer::{self, ANALYSIS_RATE};
+use crate::analyzer::{self, VocalEnvelope, ANALYSIS_RATE};
 use crate::audio_engine::{AudioEngine, EngineMode};
 use crate::db::{Db, PlaylistRow, TrackRow};
 use crate::decoder::{self, Layout};
@@ -59,6 +59,9 @@ pub struct TransitionSpec {
     pub incoming_offset_beats: i32,
     pub outgoing: DeckCurves,
     pub incoming: DeckCurves,
+    /// Outgoing cue (beat index in the outgoing track) chosen by hand; `None` lets Auto place it.
+    #[serde(default)]
+    pub out_cue_beat: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,6 +104,9 @@ pub struct WaveformData {
     pub bpm: f64,
     pub beat_period: f64,
     pub first_beat: f64,
+    /// Vocal / lead presence 0..255 at `vocal_rate` values per second (empty until known).
+    pub vocal: Vec<u8>,
+    pub vocal_rate: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -201,6 +207,27 @@ pub struct TransitionView {
     pub phrase_beats: i32,
     /// The outgoing track is mixed out where its outro starts.
     pub outro_cue: bool,
+    /// Outgoing cue in use (beat index in the outgoing track), where Auto would put it, and
+    /// whether it was placed by hand.
+    pub out_cue_beat: i64,
+    pub auto_out_cue_beat: i64,
+    pub out_cue_fixed: bool,
+    /// Range a hand-placed outgoing cue may take (beat indices; the overlap must fit).
+    pub out_cue_min_beat: i64,
+    pub out_cue_max_beat: i64,
+    /// Outgoing beat grid, for placing the cue: beat `i` is at `first_beat + i * beat period`;
+    /// bars start at `out_downbeat_phase + 4k`.
+    pub out_first_beat: f64,
+    pub out_downbeat_phase: u32,
+    /// Outgoing phrase grid (bars from the first downbeat): length 0 when none was found.
+    pub out_phrase_bars: u32,
+    pub out_phrase_offset: u32,
+    /// Both tracks have vocal data.
+    pub vocal_checked: bool,
+    /// Bars of the overlap in which both tracks sing.
+    pub vocal_clash_bars: u32,
+    /// Auto moved the cue points to keep the vocals apart.
+    pub vocal_avoided: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -261,8 +288,14 @@ pub struct EngineInfo {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExportFormat {
+    /// 24-bit WAV.
     Wav,
+    /// 24-bit FLAC.
     Flac,
+    /// MP3, 320 kbps.
+    Mp3,
+    /// Ogg Opus, 160 kbps, 48 kHz.
+    Opus,
 }
 
 #[derive(Debug, Clone)]
@@ -273,6 +306,10 @@ pub struct ExportEvent {
     pub cue_path: Option<String>,
     pub duration_secs: f64,
     pub error: Option<String>,
+    /// Integrated loudness of the written file (LUFS), once done.
+    pub loudness_lufs: Option<f64>,
+    /// Gain applied by loudness normalising (dB).
+    pub gain_db: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -303,6 +340,10 @@ struct AppState {
     analysis_pool: rayon::ThreadPool,
     /// Energy profiles (from waveform peaks) per track, for Auto and silence-aware cues.
     profiles: Mutex<HashMap<i64, Arc<EnergyProfile>>>,
+    /// Vocal envelopes per track, for the vocal-clash check.
+    vocals: Mutex<HashMap<i64, Arc<VocalEnvelope>>>,
+    /// Tracks whose vocal envelope is being computed in the background.
+    vocal_jobs: Mutex<HashSet<i64>>,
 }
 
 static STATE: OnceLock<AppState> = OnceLock::new();
@@ -374,6 +415,8 @@ pub fn init_djx(data_dir: String) -> Result<LibraryStats> {
             export_cancel: AtomicBool::new(false),
             analysis_pool: pool,
             profiles: Mutex::new(HashMap::new()),
+            vocals: Mutex::new(HashMap::new()),
+            vocal_jobs: Mutex::new(HashSet::new()),
         });
     }
     let st = state()?;
@@ -507,6 +550,48 @@ fn invalidate_profile(track_id: i64) {
         if let Ok(mut cache) = st.profiles.lock() {
             cache.remove(&track_id);
         }
+        if let Ok(mut cache) = st.vocals.lock() {
+            cache.remove(&track_id);
+        }
+    }
+}
+
+fn vocals(db: &Db, track_id: i64) -> Option<Arc<VocalEnvelope>> {
+    let st = STATE.get()?;
+    if let Some(v) = st.vocals.lock().ok()?.get(&track_id) {
+        return Some(v.clone());
+    }
+    let v = Arc::new(db.vocals(track_id).ok()??);
+    if let Ok(mut cache) = st.vocals.lock() {
+        cache.insert(track_id, v.clone());
+    }
+    Some(v)
+}
+
+/// Tracks analysed before vocal detection existed get their vocal envelope computed in the
+/// background (one decode each), the first time a playlist containing them is opened.
+fn ensure_vocals(db: &Db, track_ids: &[i64]) {
+    let Some(st) = STATE.get() else { return };
+    let Ok(missing) = db.missing_vocals(track_ids) else { return };
+    for (id, path) in missing {
+        let Ok(mut jobs) = st.vocal_jobs.lock() else { return };
+        if !jobs.insert(id) {
+            continue;
+        }
+        drop(jobs);
+        st.analysis_pool.spawn(move || {
+            let result = decoder::decode_file(Path::new(&path), ANALYSIS_RATE, Layout::Mono)
+                .map(|a| analyzer::vocal_envelope(&a.samples, a.sample_rate));
+            if let Ok(v) = result {
+                let _ = with_db(|db| db.save_vocals(id, &v));
+                invalidate_profile(id);
+            }
+            if let Some(st) = STATE.get() {
+                if let Ok(mut jobs) = st.vocal_jobs.lock() {
+                    jobs.remove(&id);
+                }
+            }
+        });
     }
 }
 
@@ -526,13 +611,16 @@ fn timing(db: &Db, r: &TrackRow) -> Option<TrackTiming> {
         content_end: r.duration_secs,
         profile: None,
         phrases: None,
+        vocals: None,
         play_start: 0.0,
         play_end: r.duration_secs,
     };
-    Some(match profile(db, r.id) {
+    let mut t = match profile(db, r.id) {
         Some(p) => t.with_profile(p),
         None => t,
-    })
+    };
+    t.vocals = vocals(db, r.id);
+    Some(t)
 }
 
 fn plan_track(db: &Db, r: &TrackRow) -> Result<PlanTrack> {
@@ -555,6 +643,7 @@ fn spec_for(db: &Db, playlist_id: i64, from: &TrackRow, to: &TrackRow) -> Result
                 incoming_offset_beats: 0,
                 outgoing: mix::neutral_curves(),
                 incoming: mix::neutral_curves(),
+                out_cue_beat: None,
             },
             false,
         )),
@@ -813,6 +902,8 @@ pub fn get_waveform(track_id: i64) -> Result<WaveformData> {
             bpm: t.bpm,
             beat_period: t.beat_period,
             first_beat: t.first_beat,
+            vocal: db.vocals(track_id)?.map(|v| v.values).unwrap_or_default(),
+            vocal_rate: analyzer::VOCAL_RATE,
         })
     })
 }
@@ -849,7 +940,11 @@ pub fn set_mix_enabled(playlist_id: i64, enabled: bool) -> Result<PlaylistDetail
 }
 
 pub fn get_playlist(playlist_id: i64) -> Result<PlaylistDetail> {
-    with_db(|db| playlist_detail(db, playlist_id))
+    with_db(|db| {
+        let detail = playlist_detail(db, playlist_id)?;
+        ensure_vocals(db, &detail.tracks.iter().map(|t| t.id).collect::<Vec<_>>());
+        Ok(detail)
+    })
 }
 
 pub fn add_tracks_to_playlist(playlist_id: i64, track_ids: Vec<i64>) -> Result<PlaylistDetail> {
@@ -978,6 +1073,10 @@ fn transition_view(db: &Db, playlist_id: i64, index: u32, spec: TransitionSpec, 
     let b = timing_in(db, playlist_id, &to).ok_or_else(|| anyhow!("\"{}\" has not been analysed yet", to.title))?;
     let spec = mix::sanitize_spec(spec);
     let geo = TransitionGeometry::new(&a, &b, &spec, 0.0);
+    let (min_beat, max_beat) = mix::out_cue_range(&a, geo.bars, 0.0);
+    let fixed = spec.out_cue_beat.is_some();
+    // Pull in vocal data for this pair if it is still missing.
+    ensure_vocals(db, &[from.id, to.id]);
     Ok(TransitionView {
         playlist_id,
         index,
@@ -997,6 +1096,18 @@ fn transition_view(db: &Db, playlist_id: i64, index: u32, spec: TransitionSpec, 
         phrase_cues: geo.phrase_cues,
         phrase_beats: geo.phrase_beats,
         outro_cue: geo.outro_cue,
+        out_cue_beat: geo.out_cue_beat,
+        auto_out_cue_beat: geo.auto_out_cue_beat,
+        out_cue_fixed: fixed,
+        out_cue_min_beat: min_beat,
+        out_cue_max_beat: max_beat.max(min_beat),
+        out_first_beat: a.first_beat,
+        out_downbeat_phase: a.downbeat_phase as u32,
+        out_phrase_bars: a.phrase_grid().map_or(0, |g| g.length as u32),
+        out_phrase_offset: a.phrase_grid().map_or(0, |g| g.offset as u32),
+        vocal_checked: geo.vocal.checked,
+        vocal_clash_bars: geo.vocal.clash_bars,
+        vocal_avoided: geo.vocal.avoided,
     })
 }
 
@@ -1015,12 +1126,19 @@ pub fn preview_transition(playlist_id: i64, index: u32, spec: TransitionSpec) ->
 
 /// Curves for a preset (Auto/Fade/Rise) calibrated to this pair.
 #[frb(sync)]
-pub fn build_preset(playlist_id: i64, index: u32, preset: TransitionPreset, bars: u32, incoming_offset_beats: i32) -> Result<TransitionSpec> {
+pub fn build_preset(
+    playlist_id: i64,
+    index: u32,
+    preset: TransitionPreset,
+    bars: u32,
+    incoming_offset_beats: i32,
+    out_cue_beat: Option<i64>,
+) -> Result<TransitionSpec> {
     with_db(|db| {
         let (from, to) = pair_rows(db, playlist_id, index)?;
         let a = timing_in(db, playlist_id, &from).ok_or_else(|| anyhow!("track not analysed"))?;
         let b = timing_in(db, playlist_id, &to).ok_or_else(|| anyhow!("track not analysed"))?;
-        Ok(mix::build_spec(preset, &a, &b, bars, incoming_offset_beats))
+        Ok(mix::build_spec_at(preset, &a, &b, bars, incoming_offset_beats, out_cue_beat))
     })
 }
 
@@ -1278,13 +1396,15 @@ pub fn stop_playback_events() {
 // Export
 // =================================================================================================
 
-/// Render the playlist mix offline to 24-bit WAV or FLAC with a .cue sheet next to it.
-/// `sample_rate` 0 means 44.1 kHz.
+/// Render the playlist mix offline to 24-bit WAV/FLAC, MP3 or Opus with a .cue sheet next to it.
+/// `sample_rate` 0 means 44.1 kHz (Opus is always 48 kHz; MP3 is 44.1 or 48 kHz).
+/// `normalize_loudness` renders twice: measure, then write at −14 LUFS (peaks kept ≤ −1 dBTP).
 pub fn export_mix(
     playlist_id: i64,
     output_path: String,
     format: ExportFormat,
     sample_rate: u32,
+    normalize_loudness: bool,
     metadata: ExportMetadata,
     sink: StreamSink<ExportEvent>,
 ) -> Result<()> {
@@ -1307,19 +1427,29 @@ pub fn export_mix(
     let fmt = match format {
         ExportFormat::Wav => MixFormat::Wav24,
         ExportFormat::Flac => MixFormat::Flac24,
+        ExportFormat::Mp3 => MixFormat::Mp3,
+        ExportFormat::Opus => MixFormat::Opus,
     };
     let mut path = PathBuf::from(output_path);
-    let ext = match fmt {
-        MixFormat::Wav24 => "wav",
-        MixFormat::Flac24 => "flac",
-    };
+    let ext = fmt.extension();
     if path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()) != Some(ext.to_string()) {
         path.set_extension(ext);
     }
+    let options = exporter::ExportOptions { format: fmt, sample_rate: rate, normalize: normalize_loudness };
     st.export_cancel.store(false, Ordering::SeqCst);
     std::thread::Builder::new().name("djx-export".into()).spawn(move || {
-        let result = exporter::export_mix(Arc::new(plan), &path, fmt, rate, &tags, |p| {
-            let _ = sink.add(ExportEvent { progress: p, done: false, audio_path: None, cue_path: None, duration_secs: 0.0, error: None });
+        let progress = |p: f64| ExportEvent {
+            progress: p,
+            done: false,
+            audio_path: None,
+            cue_path: None,
+            duration_secs: 0.0,
+            error: None,
+            loudness_lufs: None,
+            gain_db: 0.0,
+        };
+        let result = exporter::export_mix(Arc::new(plan), &path, options, &tags, |p| {
+            let _ = sink.add(progress(p));
             !st.export_cancel.load(Ordering::SeqCst)
         });
         let event = match result {
@@ -1330,8 +1460,10 @@ pub fn export_mix(
                 cue_path: Some(o.cue_path.to_string_lossy().into_owned()),
                 duration_secs: o.duration_secs,
                 error: None,
+                loudness_lufs: o.loudness_lufs,
+                gain_db: o.gain_db,
             },
-            Err(e) => ExportEvent { progress: 0.0, done: true, audio_path: None, cue_path: None, duration_secs: 0.0, error: Some(format!("{e:#}")) },
+            Err(e) => ExportEvent { done: true, error: Some(format!("{e:#}")), ..progress(0.0) },
         };
         let _ = sink.add(event);
     })?;
