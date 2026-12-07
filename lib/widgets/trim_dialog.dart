@@ -180,7 +180,11 @@ class _TrimDialogState extends State<TrimDialog> with SingleTickerProviderStateM
             const SizedBox(height: 8),
             Container(
               height: 130,
-              decoration: BoxDecoration(color: DjxColors.stage, borderRadius: BorderRadius.circular(12)),
+              decoration: BoxDecoration(
+                color: const Color(0x66000000),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: DjxColors.glassEdge),
+              ),
               clipBehavior: Clip.antiAlias,
               child: LayoutBuilder(
                 builder: (context, c) {

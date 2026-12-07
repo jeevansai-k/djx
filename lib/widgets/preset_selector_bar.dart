@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../models/mix_models.dart';
 import '../src/rust/api.dart';
 import '../theme/djx_theme.dart';
+import '../theme/glass.dart';
 
 /// "Presets" label above four equal cards: Custom, ✦ Auto, Fade, Rise.
 class PresetSelectorBar extends StatelessWidget {
@@ -22,7 +23,7 @@ class PresetSelectorBar extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        const Text('Presets', style: DjxText.section),
+        Text('Presets', style: DjxText.vibrant(14)),
         const SizedBox(height: 10),
         Row(
           children: [
@@ -62,32 +63,42 @@ class PresetCard extends StatelessWidget {
       child: Tooltip(
         message: option.description,
         waitDuration: const Duration(milliseconds: 600),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 160),
-          curve: Curves.easeOut,
-          height: 68,
-          decoration: BoxDecoration(
-            color: selected ? const Color(0xFFFFFFFF) : DjxColors.elevated,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: selected ? const Color(0xFFFFFFFF) : DjxColors.divider),
-          ),
-          child: Material(
-            type: MaterialType.transparency,
-            child: InkWell(
-              borderRadius: BorderRadius.circular(14),
-              onTap: enabled ? onTap : null,
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  CustomPaint(size: const Size(40, 16), painter: PresetGlyphPainter(option.preset, fg)),
-                  const SizedBox(height: 6),
-                  Text(
-                    option.label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: fg, fontSize: 13, fontWeight: selected ? FontWeight.w800 : FontWeight.w600),
-                  ),
-                ],
+        child: Pressable(
+          enabled: enabled,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            curve: Curves.easeOut,
+            height: 68,
+            decoration: BoxDecoration(
+              color: selected ? const Color(0xFFFFFFFF) : DjxColors.glassFill,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: selected ? const Color(0xFFFFFFFF) : DjxColors.glassEdge),
+              boxShadow: selected
+                  ? const [BoxShadow(color: Color(0x40FFFFFF), blurRadius: 18, spreadRadius: -6, offset: Offset(0, 4))]
+                  : null,
+            ),
+            child: Material(
+              type: MaterialType.transparency,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(16),
+                onTap: enabled ? onTap : null,
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    CustomPaint(size: const Size(40, 16), painter: PresetGlyphPainter(option.preset, fg)),
+                    const SizedBox(height: 6),
+                    Text(
+                      option.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: fg,
+                        fontSize: 13,
+                        fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),

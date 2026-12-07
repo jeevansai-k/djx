@@ -7,6 +7,8 @@ import 'package:djx/widgets/automation_curve_layer.dart';
 import 'package:djx/widgets/preset_selector_bar.dart';
 import 'package:djx/widgets/stacked_waveform_painter.dart';
 import 'package:djx/widgets/transition_badge.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -131,13 +133,14 @@ void main() {
     const size = Size(800, 400);
     final vp = EditorViewport.forOverlap(32, fine: true);
 
-    Future<({TransitionDraft draft, List<double> seeks, List<int> slips})> pump(
+    Future<({TransitionDraft draft, List<double> seeks, List<int> slips, List<int> zooms})> pump(
       WidgetTester tester, {
       bool stepMode = false,
     }) async {
       final d = draft();
       final seeks = <double>[];
       final slips = <int>[];
+      final zooms = <int>[];
       await tester.pumpWidget(
         host(
           StatefulBuilder(
@@ -158,13 +161,14 @@ void main() {
                   d.offsetBeats = o;
                 },
                 onSlipEnd: () {},
+                onZoomStep: zooms.add,
               );
             },
           ),
           size: size,
         ),
       );
-      return (draft: d, seeks: seeks, slips: slips);
+      return (draft: d, seeks: seeks, slips: slips, zooms: zooms);
     }
 
     Offset origin(WidgetTester tester) => tester.getTopLeft(find.byType(AutomationCurveLayer));
@@ -218,6 +222,55 @@ void main() {
       await tester.pump();
       expect(r.slips, isNotEmpty);
       expect(r.slips.last, 3);
+    });
+
+    Future<void> pinch(WidgetTester tester, double fromGap, double toGap) async {
+      final c = tester.getCenter(find.byType(AutomationCurveLayer));
+      final a = await tester.startGesture(c - Offset(fromGap / 2, 0), pointer: 7);
+      final b = await tester.startGesture(c + Offset(fromGap / 2, 0), pointer: 8);
+      await tester.pump();
+      const steps = 12;
+      for (var i = 1; i <= steps; i++) {
+        final gap = fromGap + (toGap - fromGap) * i / steps;
+        await a.moveTo(c - Offset(gap / 2, 0));
+        await b.moveTo(c + Offset(gap / 2, 0));
+        await tester.pump();
+      }
+      // Lift one finger, then drag the other: must not turn into a scrub or slip.
+      await a.up();
+      await b.moveBy(const Offset(60, 0));
+      await b.up();
+      await tester.pump(const Duration(milliseconds: 400));
+    }
+
+    testWidgets('spreading two fingers steps the bars up, level by level', (tester) async {
+      final r = await pump(tester);
+      await pinch(tester, 100, 300); // 3x, minus the recogniser's slop: three or four steps
+      expect(r.zooms, everyElement(1));
+      expect(r.zooms.length, inInclusiveRange(3, 4));
+      expect(r.seeks, isEmpty, reason: 'the last finger up does not scrub');
+      expect(r.slips, isEmpty);
+    });
+
+    testWidgets('pinching in steps the bars down', (tester) async {
+      final r = await pump(tester);
+      await pinch(tester, 300, 140); // 0.47x: one or two steps down
+      expect(r.zooms, everyElement(-1));
+      expect(r.zooms.length, inInclusiveRange(1, 2));
+    });
+
+    testWidgets('ctrl + wheel zooms on desktop', (tester) async {
+      final r = await pump(tester);
+      final pointer = TestPointer(1, PointerDeviceKind.mouse);
+      final c = tester.getCenter(find.byType(AutomationCurveLayer));
+      await tester.sendEventToBinding(pointer.hover(c));
+      await tester.sendEventToBinding(pointer.scroll(const Offset(0, -120)));
+      expect(r.zooms, isEmpty, reason: 'plain wheel is ignored');
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendEventToBinding(pointer.scroll(const Offset(0, -120)));
+      await tester.sendEventToBinding(pointer.scroll(const Offset(0, 120)));
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      expect(r.zooms, [1, -1]);
     });
 
     testWidgets('tapping empty space seeks', (tester) async {

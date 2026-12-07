@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -8,6 +9,7 @@ import '../models/mix_models.dart';
 import '../src/rust/api.dart' as djx;
 import '../state/djx_controller.dart';
 import '../theme/djx_theme.dart';
+import '../theme/glass.dart';
 import '../widgets/automation_curve_layer.dart';
 import '../widgets/cover_art.dart';
 import '../widgets/preset_selector_bar.dart';
@@ -51,6 +53,10 @@ class _TransitionEditorScreenState extends State<TransitionEditorScreen> with Si
   /// Set between pressing play and the engine confirming, so the pill reacts instantly.
   bool _starting = false;
 
+  /// Transient "8 bars" read-out while pinching.
+  final ValueNotifier<String?> _barsHud = ValueNotifier(null);
+  Timer? _hudTimer;
+
   DjxController get _c => widget.controller;
 
   @override
@@ -64,6 +70,8 @@ class _TransitionEditorScreenState extends State<TransitionEditorScreen> with Si
   void dispose() {
     _ticker.dispose();
     _saveTimer?.cancel();
+    _hudTimer?.cancel();
+    _barsHud.dispose();
     if (_dirty && _draft != null) {
       unawaited(
         djx
@@ -251,6 +259,32 @@ class _TransitionEditorScreenState extends State<TransitionEditorScreen> with Si
     _changed(geometry: true);
   }
 
+  /// One pinch level: `+1` = next longer length in [kAllowedBars], `-1` = next shorter.
+  void _zoomBars(int direction) {
+    final draft = _draft;
+    if (draft == null) return;
+    // Saved transitions may hold a length between levels; step from the nearest one.
+    var i = 0;
+    for (var k = 1; k < kAllowedBars.length; k++) {
+      if ((kAllowedBars[k] - draft.bars).abs() < (kAllowedBars[i] - draft.bars).abs()) i = k;
+    }
+    final next = kAllowedBars[(i + direction).clamp(0, kAllowedBars.length - 1)];
+    if (next == draft.bars) {
+      HapticFeedback.lightImpact();
+      _flashBars(direction > 0 ? '$next bars · longest' : '$next bars · shortest');
+      return;
+    }
+    HapticFeedback.selectionClick();
+    _setBars(next);
+    _flashBars('$next bars');
+  }
+
+  void _flashBars(String text) {
+    _barsHud.value = text;
+    _hudTimer?.cancel();
+    _hudTimer = Timer(const Duration(milliseconds: 900), () => _barsHud.value = null);
+  }
+
   void _selectPreset(djx.TransitionPreset preset) {
     final draft = _draft;
     if (draft == null) return;
@@ -310,15 +344,25 @@ class _TransitionEditorScreenState extends State<TransitionEditorScreen> with Si
     } else {
       body = _buildEditor(context, view, draft);
     }
+    final from = view?.fromTrack;
     return Scaffold(
       backgroundColor: DjxColors.background,
-      body: SafeArea(
-        child: CallbackShortcuts(
-          bindings: {
-            const SingleActivator(LogicalKeyboardKey.space): _togglePlay,
-            const SingleActivator(LogicalKeyboardKey.escape): () => Navigator.of(context).maybePop(),
-          },
-          child: Focus(autofocus: true, child: body),
+      body: ArtworkTintBuilder(
+        path: from?.coverPath,
+        seed: from?.title,
+        builder: (context, tint) => AmbientBackground(
+          tint: tint,
+          child: BackdropGroup(
+            child: SafeArea(
+              child: CallbackShortcuts(
+                bindings: {
+                  const SingleActivator(LogicalKeyboardKey.space): _togglePlay,
+                  const SingleActivator(LogicalKeyboardKey.escape): () => Navigator.of(context).maybePop(),
+                },
+                child: Focus(autofocus: true, child: body),
+              ),
+            ),
+          ),
         ),
       ),
     );
@@ -352,9 +396,9 @@ class _TransitionEditorScreenState extends State<TransitionEditorScreen> with Si
           ),
           const SizedBox(height: 10),
           Expanded(
-            child: Container(
-              decoration: BoxDecoration(color: DjxColors.stage, borderRadius: BorderRadius.circular(18)),
-              clipBehavior: Clip.antiAlias,
+            child: Glass(
+              weight: GlassWeight.thick,
+              borderRadius: const BorderRadius.all(Radius.circular(22)),
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   final layout = StageLayout(constraints.biggest);
@@ -394,6 +438,7 @@ class _TransitionEditorScreenState extends State<TransitionEditorScreen> with Si
                           onSeek: _seek,
                           onSlip: _onSlip,
                           onSlipEnd: _scheduleSave,
+                          onZoomStep: _zoomBars,
                         ),
                       ),
                       Positioned.fill(
@@ -432,6 +477,14 @@ class _TransitionEditorScreenState extends State<TransitionEditorScreen> with Si
                         bottom: 10,
                         child: Center(
                           child: _BarsPill(bars: draft.bars, onSelected: _setBars),
+                        ),
+                      ),
+                      Positioned(
+                        left: 0,
+                        right: 0,
+                        top: 12,
+                        child: IgnorePointer(
+                          child: Center(child: _BarsHud(text: _barsHud)),
                         ),
                       ),
                     ],
@@ -478,8 +531,8 @@ class _Header extends StatelessWidget {
         Tooltip(
           message: fine ? 'Exit fine zoom / node insertion' : 'Fine beat zoom + tap to insert nodes',
           child: Material(
-            color: fine ? DjxColors.accent : DjxColors.elevated,
-            shape: const CircleBorder(),
+            color: fine ? DjxColors.accent : DjxColors.glassFill,
+            shape: CircleBorder(side: BorderSide(color: fine ? DjxColors.accent : DjxColors.glassEdge)),
             clipBehavior: Clip.antiAlias,
             child: InkWell(
               onTap: onToggleFine,
@@ -632,8 +685,8 @@ class _Chip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final chip = Material(
-      color: selected ? color.withValues(alpha: 0.16) : DjxColors.elevated,
-      shape: StadiumBorder(side: BorderSide(color: selected ? color.withValues(alpha: 0.8) : DjxColors.divider)),
+      color: selected ? color.withValues(alpha: 0.16) : DjxColors.glassFill,
+      shape: StadiumBorder(side: BorderSide(color: selected ? color.withValues(alpha: 0.8) : DjxColors.glassEdge)),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
@@ -659,7 +712,8 @@ class _Chip extends StatelessWidget {
         ),
       ),
     );
-    return tooltip == null ? chip : Tooltip(message: tooltip!, child: chip);
+    final pressable = Pressable(child: chip);
+    return tooltip == null ? pressable : Tooltip(message: tooltip!, child: pressable);
   }
 }
 
@@ -693,8 +747,9 @@ class _PlayPill extends StatelessWidget {
       button: true,
       label: playing ? 'Stop audition' : 'Play transition',
       child: Material(
-        color: DjxColors.pill,
-        shape: const StadiumBorder(),
+        // Sits on the glass stage: a vibrant fill, not a second layer of glass.
+        color: const Color(0x29FFFFFF),
+        shape: const StadiumBorder(side: BorderSide(color: Color(0x33FFFFFF))),
         elevation: 6,
         shadowColor: Colors.black,
         clipBehavior: Clip.antiAlias,
@@ -722,6 +777,46 @@ class _PlayPill extends StatelessWidget {
   }
 }
 
+/// Centered read-out of the overlap length while pinching; materializes (fade + scale) in and
+/// out, or just fades when reduced motion is on.
+class _BarsHud extends StatelessWidget {
+  const _BarsHud({required this.text});
+  final ValueListenable<String?> text;
+
+  @override
+  Widget build(BuildContext context) {
+    final reduce = MediaQuery.disableAnimationsOf(context);
+    return ValueListenableBuilder<String?>(
+      valueListenable: text,
+      builder: (context, value, _) {
+        final shown = value != null;
+        return AnimatedOpacity(
+          opacity: shown ? 1 : 0,
+          duration: Duration(milliseconds: shown ? 90 : 260),
+          curve: Curves.easeOut,
+          child: AnimatedScale(
+            scale: shown || reduce ? 1 : 0.92,
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeOutCubic,
+            child: GlassPill(
+              key: const ValueKey('bars-hud'),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.pinch_rounded, size: 16, color: DjxColors.textPrimary),
+                  const SizedBox(width: 8),
+                  Text(value ?? '', style: DjxText.vibrant(14)),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
 /// "8 bars ▾" overlap-length selector.
 class _BarsPill extends StatelessWidget {
   const _BarsPill({required this.bars, required this.onSelected});
@@ -731,7 +826,7 @@ class _BarsPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return PopupMenuButton<int>(
-      tooltip: 'Overlap length',
+      tooltip: 'Overlap length (pinch the waveforms to change)',
       initialValue: bars,
       onSelected: onSelected,
       position: PopupMenuPosition.over,
@@ -750,7 +845,10 @@ class _BarsPill extends StatelessWidget {
       ],
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-        decoration: const ShapeDecoration(color: DjxColors.pill, shape: StadiumBorder()),
+        decoration: const ShapeDecoration(
+          color: Color(0x29FFFFFF),
+          shape: StadiumBorder(side: BorderSide(color: Color(0x33FFFFFF))),
+        ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [

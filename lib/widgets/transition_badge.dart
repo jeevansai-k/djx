@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../models/mix_models.dart';
 import '../src/rust/api.dart';
 import '../theme/djx_theme.dart';
+import '../theme/glass.dart';
 
 /// Inline pill between two playlist tracks, e.g. "8 bars • Auto". Tapping opens the editor.
 class TransitionBadge extends StatelessWidget {
@@ -47,46 +48,50 @@ class TransitionBadge extends StatelessWidget {
             const SizedBox(width: 28),
             const _Connector(),
             const SizedBox(width: 10),
-            Material(
-              color: active ? DjxColors.accentDim : DjxColors.elevated,
-              shape: StadiumBorder(side: BorderSide(color: active ? DjxColors.accent : DjxColors.divider, width: 1)),
-              clipBehavior: Clip.antiAlias,
-              child: InkWell(
-                onTap: onTap,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      CustomPaint(
-                        size: const Size(16, 12),
-                        painter: _BlendGlyph(active: active),
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        label,
-                        style: DjxText.meta.copyWith(
-                          color: custom ? DjxColors.textPrimary : DjxColors.textSecondary,
-                          fontWeight: custom ? FontWeight.w700 : FontWeight.w500,
+            Pressable(
+              child: Material(
+                color: active ? DjxColors.accentDim : DjxColors.glassFill,
+                shape: StadiumBorder(
+                  side: BorderSide(color: active ? DjxColors.accent : DjxColors.glassEdge, width: 1),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: onTap,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        CustomPaint(
+                          size: const Size(16, 12),
+                          painter: _BlendGlyph(active: active),
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      Tooltip(
-                        message: 'Key compatibility ${keyScore.round()}',
-                        child: Container(
-                          width: 6,
-                          height: 6,
-                          decoration: BoxDecoration(color: _compatColor, shape: BoxShape.circle),
+                        const SizedBox(width: 8),
+                        Text(
+                          label,
+                          style: DjxText.meta.copyWith(
+                            color: custom ? DjxColors.textPrimary : DjxColors.textSecondary,
+                            fontWeight: custom ? FontWeight.w700 : FontWeight.w500,
+                          ),
                         ),
-                      ),
-                      if (!beatmatched) ...[
-                        const SizedBox(width: 6),
-                        const Tooltip(
-                          message: 'Tempos too far apart to beat-match; tracks keep their own speed',
-                          child: Icon(Icons.speed_rounded, size: 14, color: DjxColors.eq),
+                        const SizedBox(width: 8),
+                        Tooltip(
+                          message: 'Key compatibility ${keyScore.round()}',
+                          child: Container(
+                            width: 6,
+                            height: 6,
+                            decoration: BoxDecoration(color: _compatColor, shape: BoxShape.circle),
+                          ),
                         ),
+                        if (!beatmatched) ...[
+                          const SizedBox(width: 6),
+                          const Tooltip(
+                            message: 'Tempos too far apart to beat-match; tracks keep their own speed',
+                            child: Icon(Icons.speed_rounded, size: 14, color: DjxColors.eq),
+                          ),
+                        ],
                       ],
-                    ],
+                    ),
                   ),
                 ),
               ),
@@ -103,7 +108,17 @@ class _Connector extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(width: 2, height: 36, color: DjxColors.divider);
+    return Container(
+      width: 2,
+      height: 36,
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color(0x0022C55E), Color(0x6622C55E), Color(0x0022C55E)],
+        ),
+      ),
+    );
   }
 }
 

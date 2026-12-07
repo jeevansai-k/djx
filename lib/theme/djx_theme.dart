@@ -25,6 +25,13 @@ abstract final class DjxColors {
   static const eq = Color(0xFFFACC15);
   static const fx = Color(0xFFF472B6);
 
+  // Glass: translucent fills and hairlines used on top of the ambient background.
+  static const glassFill = Color(0x14FFFFFF);
+  static const glassFillStrong = Color(0x1FFFFFFF);
+  static const glassHover = Color(0x0DFFFFFF);
+  static const glassEdge = Color(0x24FFFFFF);
+  static const scrim = Color(0x8A000000);
+
   // Beat grid.
   static const gridBeat = Color(0x14FFFFFF);
   static const gridBar = Color(0x33FFFFFF);
@@ -52,7 +59,25 @@ abstract final class DjxText {
     letterSpacing: -0.6,
   );
   static const section = TextStyle(color: DjxColors.textPrimary, fontSize: 14, fontWeight: FontWeight.w700);
+
+  /// Text on glass: brighter, a step heavier and slightly tracked out so it stays legible over a
+  /// moving, blurred background (tracking tightens as the size grows).
+  static TextStyle vibrant(double size, {Color color = DjxColors.textPrimary, FontWeight weight = FontWeight.w700}) =>
+      TextStyle(
+        color: color,
+        fontSize: size,
+        fontWeight: weight,
+        letterSpacing: size <= 13 ? 0.2 : (size >= 20 ? -0.02 * size : 0),
+        fontFeatures: const [FontFeature.tabularFigures()],
+      );
 }
+
+/// Popup menus and dialogs: frosted, near-solid (they dim what is behind them), with the same
+/// bright hairline as the glass surfaces.
+const _menuShape = RoundedRectangleBorder(
+  borderRadius: BorderRadius.all(Radius.circular(14)),
+  side: BorderSide(color: DjxColors.glassEdge),
+);
 
 ThemeData buildDjxTheme() {
   const scheme = ColorScheme.dark(
@@ -77,17 +102,36 @@ ThemeData buildDjxTheme() {
       scrolledUnderElevation: 0,
     ),
     dialogTheme: const DialogThemeData(
-      backgroundColor: DjxColors.elevated,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(16))),
+      backgroundColor: Color(0xF5161820),
+      surfaceTintColor: Colors.transparent,
+      barrierColor: DjxColors.scrim,
+      elevation: 24,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.all(Radius.circular(22)),
+        side: BorderSide(color: DjxColors.glassEdge),
+      ),
     ),
     popupMenuTheme: const PopupMenuThemeData(
-      color: DjxColors.elevated,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(12))),
+      color: Color(0xF51A1D25),
+      surfaceTintColor: Colors.transparent,
+      elevation: 12,
+      shape: _menuShape,
     ),
+    drawerTheme: const DrawerThemeData(
+      backgroundColor: Colors.transparent,
+      scrimColor: Color(0x52000000),
+      elevation: 0,
+    ),
+    hoverColor: DjxColors.glassHover,
+    highlightColor: const Color(0x0AFFFFFF),
     snackBarTheme: const SnackBarThemeData(
-      backgroundColor: DjxColors.elevated,
-      contentTextStyle: TextStyle(color: DjxColors.textPrimary),
+      backgroundColor: Color(0xF21B1E26),
+      contentTextStyle: TextStyle(color: DjxColors.textPrimary, fontWeight: FontWeight.w600),
       behavior: SnackBarBehavior.floating,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.all(Radius.circular(14)),
+        side: BorderSide(color: DjxColors.glassEdge),
+      ),
     ),
     sliderTheme: const SliderThemeData(
       activeTrackColor: DjxColors.accent,
@@ -97,8 +141,12 @@ ThemeData buildDjxTheme() {
     ),
     progressIndicatorTheme: const ProgressIndicatorThemeData(color: DjxColors.accent, linearTrackColor: DjxColors.pill),
     tooltipTheme: const TooltipThemeData(
-      decoration: BoxDecoration(color: DjxColors.pill, borderRadius: BorderRadius.all(Radius.circular(8))),
-      textStyle: TextStyle(color: DjxColors.textPrimary, fontSize: 12),
+      decoration: BoxDecoration(
+        color: Color(0xF0262932),
+        borderRadius: BorderRadius.all(Radius.circular(8)),
+        border: Border.fromBorderSide(BorderSide(color: DjxColors.glassEdge)),
+      ),
+      textStyle: TextStyle(color: DjxColors.textPrimary, fontSize: 12, fontWeight: FontWeight.w500),
     ),
     iconTheme: const IconThemeData(color: DjxColors.textPrimary),
     textTheme: const TextTheme(
@@ -107,8 +155,19 @@ ThemeData buildDjxTheme() {
     ),
     inputDecorationTheme: const InputDecorationTheme(
       filled: true,
-      fillColor: DjxColors.stage,
-      border: OutlineInputBorder(borderSide: BorderSide.none, borderRadius: BorderRadius.all(Radius.circular(10))),
+      fillColor: DjxColors.glassFill,
+      border: OutlineInputBorder(
+        borderSide: BorderSide(color: DjxColors.glassEdge),
+        borderRadius: BorderRadius.all(Radius.circular(12)),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderSide: BorderSide(color: DjxColors.glassEdge),
+        borderRadius: BorderRadius.all(Radius.circular(12)),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderSide: BorderSide(color: DjxColors.accent, width: 1.4),
+        borderRadius: BorderRadius.all(Radius.circular(12)),
+      ),
     ),
   );
 }

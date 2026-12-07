@@ -219,7 +219,7 @@ class _ProgressPainter extends CustomPainter {
     final cy = size.height / 2;
     final h = emphasised ? 5.0 : 3.0;
     final track = RRect.fromRectAndRadius(Rect.fromLTWH(0, cy - h / 2, size.width, h), Radius.circular(h));
-    canvas.drawRRect(track, Paint()..color = DjxColors.pill);
+    canvas.drawRRect(track, Paint()..color = const Color(0x2EFFFFFF));
     final f = duration <= 0 ? 0.0 : (position.value / duration).clamp(0.0, 1.0);
     final x = f * size.width;
     canvas.drawRRect(

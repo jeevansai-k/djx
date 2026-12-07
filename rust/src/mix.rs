@@ -334,26 +334,17 @@ fn flat(y: f64) -> Vec<CurveNode> {
     vec![n(0.0, y), n(1.0, y)]
 }
 
-/// Default overlap length for a pair when nothing is saved yet.
+/// New transitions start at four bars; pinch in the editor to change it.
+pub const DEFAULT_BARS: u32 = 4;
+
+/// [DEFAULT_BARS], halved while the overlap would not fit comfortably inside both tracks'
+/// musical content (never below 2).
 pub fn default_bars(out: &TrackTiming, inc: &TrackTiming) -> u32 {
-    let compat = camelot_score(&out.camelot, &inc.camelot);
-    let delta = tempo_distance(out.bpm, inc.bpm);
-    let matched = tempo_match(out, inc).matched;
-    let mut bars = if compat < 55.0 {
-        // Clashing keys: keep both tracks audible together as briefly as possible, unless a
-        // large tempo ramp needs room to stay inaudible.
-        if delta > 5.0 && matched { 8 } else { 4 }
-    } else if (compat >= 85.0 && delta <= 3.0) || (delta > 5.0 && matched) {
-        // Long blends for harmonic matches; gentle ramps for big tempo gaps.
-        16
-    } else {
-        8
-    };
-    // The overlap must fit comfortably inside both tracks' musical content.
     let len = |t: &TrackTiming| {
         let (a, b) = t.window();
         (b - a).clamp(1.0, t.duration.max(1.0))
     };
+    let mut bars = DEFAULT_BARS;
     while bars > 2 {
         let secs = bars as f64 * 4.0 * out.period.max(inc.period);
         if secs <= 0.45 * len(out).min(len(inc)) {
@@ -1315,14 +1306,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn default_bars_follow_compatibility_and_tempo() {
+    fn default_bars_is_four_and_fits_short_tracks() {
         let a = timing(124.0, 300.0, "8A");
-        assert_eq!(default_bars(&a, &timing(125.0, 300.0, "8A")), 16);
+        assert_eq!(default_bars(&a, &timing(125.0, 300.0, "8A")), 4);
         assert_eq!(default_bars(&a, &timing(124.0, 300.0, "2B")), 4);
-        assert_eq!(default_bars(&a, &timing(124.0, 300.0, "10A")), 8);
-        assert_eq!(default_bars(&a, &timing(131.0, 300.0, "10A")), 16, "long ramp for a big tempo gap");
-        let short = default_bars(&a, &timing(125.0, 40.0, "8A"));
-        assert!(short < 16 && short as f64 * 4.0 * 60.0 / 124.0 <= 0.45 * 40.0, "fits a short track: {short}");
+        assert_eq!(default_bars(&a, &timing(131.0, 300.0, "10A")), 4);
+        assert_eq!(default_spec(&a, &timing(125.0, 300.0, "8A")).bars, 4);
+        // 4 bars at 124 bpm is ~7.7 s; a 15 s track only has room for 2.
+        assert_eq!(default_bars(&a, &timing(125.0, 15.0, "8A")), 2);
     }
 
     #[test]

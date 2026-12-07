@@ -22,20 +22,28 @@ filter automation. Everything runs locally: no accounts, no cloud APIs, no telem
   → dynamic-programming beat tracker → fitted constant grid + downbeats; chroma + Krumhansl–Kessler
   key → Camelot (1A–12B); 150 peaks/s low (20–250 Hz) / mid (250 Hz–4 kHz) / high (4–20 kHz)
   waveform; gated loudness for level matching.
-- **Playlists** with a **Mix** toggle (BPM, Camelot badge and an `8 bars • Auto` transition pill
+- **Playlists** with a **Mix** toggle (BPM, Camelot badge and a `4 bars • Auto` transition pill
   between every pair), drag reorder, **Smart Reorder** (Camelot + tempo graph solver: exact
   Held–Karp up to 12 tracks, multi-start greedy + 2-opt + Or-opt beyond) with **Undo**.
 - **Transition editor**: stacked mirrored 3-band waveforms on a shared beat/bar grid, Cyan volume /
   Yellow EQ / Pink FX curves (drag, tap-to-insert, double-tap / right-click / long-press to delete,
   linear or 90° step segments, beat snap or free), drag the lower waveform to slip the incoming track
-  by whole beats, 2/4/8/16-bar overlap, presets **Custom / ✦ Auto / Fade / Rise**, live looping
-  audition with hot-swapped edits, green playhead, tap/drag to scrub.
+  by whole beats, 2/4/8/16-bar overlap (4 by default; pinch out with two fingers for more bars, pinch
+  in for fewer, one level per step; Ctrl + wheel or a trackpad pinch on desktop), presets
+  **Custom / ✦ Auto / Fade / Rise**, live looping audition with hot-swapped edits, green playhead,
+  tap/drag to scrub.
 - **✦ Auto**: per-bar bass/energy profiles (from the analysed waveform) of both tracks across the
   actual overlap decide the bass-swap bar (where the incoming bass enters / outgoing bass leaves,
   on a phrase line), how each side fades (sparse intros come in early, dense outros leave fast),
-  and the filters (deeper high-pass for big tempo gaps, low-passed incoming on key clashes). The
-  default overlap length follows key compatibility and tempo gap, and cue points skip silent
-  intros and fade-out tails.
+  and the filters (deeper high-pass for big tempo gaps, low-passed incoming on key clashes). New
+  transitions start at 4 bars (2 when a track is too short), and cue points skip silent intros and
+  fade-out tails. Researched next steps: [docs/AUTO_MIX_OPTIONS.md](docs/AUTO_MIX_OPTIONS.md).
+- **Glass UI** (`lib/theme/glass.dart`): content scrolls under a translucent top bar, a floating
+  sidebar panel and a floating now-playing card; material weight encodes hierarchy (heavier glass
+  for structure, lighter for controls), with backdrop blur + saturation, top-lit hairline edges, an
+  ambient background tinted by the playing track's artwork, press feedback on pointer-down, and
+  materialize (slide + scale + fade) for floating bars. High-contrast mode switches glass to solid
+  fills; reduced motion turns movement into fades.
 - **Smoothness**: every start, pause, resume, seek and buffer underrun is de-clicked with an 8 ms
   gain ramp in the audio callback; the playhead is the audible sample (device latency removed,
   interpolated inside each rendered chunk) and is drawn from a display-rate clock that eases out
@@ -75,7 +83,7 @@ djx/
 │   └── exporter.rs       WAV/FLAC/cue offline mixdown
 ├── lib/
 │   ├── main.dart
-│   ├── theme/djx_theme.dart
+│   ├── theme/{djx_theme,glass}.dart
 │   ├── models/mix_models.dart
 │   ├── state/djx_controller.dart
 │   ├── screens/{library_playlist_screen,transition_editor_screen}.dart

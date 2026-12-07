@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:audio_service/audio_service.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 import '../src/rust/api.dart' as djx;
 import 'djx_controller.dart';
@@ -23,6 +24,7 @@ class DjxAudioHandler extends BaseAudioHandler with SeekHandler {
   double _lastPos = 0;
   DateTime _lastAt = DateTime.fromMillisecondsSinceEpoch(0);
   bool _lastPlaying = false;
+  bool _askedNotifications = false;
 
   static bool get supported => Platform.isAndroid || Platform.isIOS || Platform.isMacOS;
 
@@ -105,6 +107,7 @@ class DjxAudioHandler extends BaseAudioHandler with SeekHandler {
     _lastAt = now;
     _lastPlaying = s.playing && !s.buffering;
 
+    if (s.playing) _askForNotifications();
     final isMix = s.mode == djx.PlaybackMode.playlist && s.playlistId >= 0;
     playbackState.add(
       PlaybackState(
@@ -125,6 +128,18 @@ class DjxAudioHandler extends BaseAudioHandler with SeekHandler {
         speed: 1.0,
       ),
     );
+  }
+
+  /// Android 13+ hides app notifications until POST_NOTIFICATIONS is granted; ask once, the
+  /// first time something plays (the moment the controls become useful).
+  void _askForNotifications() {
+    if (_askedNotifications || !Platform.isAndroid) return;
+    _askedNotifications = true;
+    Permission.notification.status
+        .then((st) {
+          if (!st.isGranted && !st.isPermanentlyDenied) Permission.notification.request();
+        })
+        .catchError((Object _) {});
   }
 
   @override

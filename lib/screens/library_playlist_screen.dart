@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -7,6 +9,7 @@ import '../models/mix_models.dart';
 import '../src/rust/api.dart' as djx;
 import '../state/djx_controller.dart';
 import '../theme/djx_theme.dart';
+import '../theme/glass.dart';
 import '../widgets/cover_art.dart';
 import '../widgets/export_dialog.dart';
 import '../widgets/playback_widgets.dart';
@@ -33,6 +36,13 @@ class _LibraryPlaylistScreenState extends State<LibraryPlaylistScreen> {
   final LenisScrollController _libraryScroll = LenisScrollController();
   final LenisScrollController _sidebarScroll = LenisScrollController();
 
+  /// Height of the floating glass stack at the bottom (selection bar + now playing), so lists
+  /// can scroll their last rows clear of it.
+  final ValueNotifier<double> _bottomStack = ValueNotifier(0);
+
+  static const double _barHeight = 60;
+  static const double _sidebarWidth = 264;
+
   DjxController get _c => widget.controller;
 
   @override
@@ -42,7 +52,14 @@ class _LibraryPlaylistScreenState extends State<LibraryPlaylistScreen> {
       if (!mounted) return;
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
-        ..showSnackBar(SnackBar(content: Text(m), duration: const Duration(seconds: 4)));
+        ..showSnackBar(
+          SnackBar(
+            content: Text(m),
+            duration: const Duration(seconds: 4),
+            // Float above the glass now-playing card instead of under it.
+            margin: EdgeInsets.fromLTRB(16, 0, 16, _bottomStack.value + 20 + MediaQuery.paddingOf(context).bottom),
+          ),
+        );
     });
   }
 
@@ -52,6 +69,7 @@ class _LibraryPlaylistScreenState extends State<LibraryPlaylistScreen> {
     _playlistScroll.dispose();
     _libraryScroll.dispose();
     _sidebarScroll.dispose();
+    _bottomStack.dispose();
     super.dispose();
   }
 
@@ -208,7 +226,11 @@ class _LibraryPlaylistScreenState extends State<LibraryPlaylistScreen> {
     return AnimatedBuilder(
       animation: _c,
       builder: (context, _) {
-        final wide = MediaQuery.sizeOf(context).width >= 900;
+        final media = MediaQuery.of(context);
+        final wide = media.size.width >= 900;
+        final pad = media.padding;
+        final topInset = pad.top + _barHeight;
+        final contentLeft = wide ? 12 + _sidebarWidth : 0.0;
         final sidebar = _Sidebar(
           controller: _c,
           scrollController: _sidebarScroll,
@@ -220,57 +242,99 @@ class _LibraryPlaylistScreenState extends State<LibraryPlaylistScreen> {
             _scaffold.currentState?.closeDrawer();
           },
         );
+        final insets = _Insets(top: topInset, bottom: _bottomStack, safeBottom: pad.bottom);
+        final content = _c.selectedPlaylistId == null
+            ? _LibraryView(
+                controller: _c,
+                scrollController: _libraryScroll,
+                insets: insets,
+                selected: _selected,
+                onToggle: (id) => setState(() => _selected.contains(id) ? _selected.remove(id) : _selected.add(id)),
+              )
+            : _PlaylistView(
+                controller: _c,
+                scrollController: _playlistScroll,
+                insets: insets,
+                onOpenTransition: _openTransition,
+                onExport: _export,
+                onRename: () {
+                  final p = _c.detail?.info;
+                  if (p != null) _renamePlaylist(p);
+                },
+              );
         return Scaffold(
           key: _scaffold,
+          backgroundColor: DjxColors.background,
           drawer: wide
               ? null
               : Drawer(
-                  backgroundColor: DjxColors.background,
-                  child: SafeArea(child: sidebar),
+                  width: 300,
+                  child: Glass(
+                    weight: GlassWeight.thick,
+                    borderRadius: const BorderRadius.horizontal(right: Radius.circular(26)),
+                    child: SafeArea(right: false, child: sidebar),
+                  ),
                 ),
-          body: SafeArea(
-            child: CallbackShortcuts(
-              bindings: {const SingleActivator(LogicalKeyboardKey.space): _c.togglePlayback},
-              child: Focus(
-                autofocus: true,
-                child: Column(
-                  children: [
-                    _TopBar(controller: _c, showMenu: !wide, onMenu: () => _scaffold.currentState?.openDrawer()),
-                    Expanded(
-                      child: Row(
-                        children: [
-                          if (wide) ...[
-                            SizedBox(width: 260, child: sidebar),
-                            const VerticalDivider(width: 1, color: DjxColors.divider),
-                          ],
-                          Expanded(
-                            child: _c.selectedPlaylistId == null
-                                ? _LibraryView(
-                                    controller: _c,
-                                    scrollController: _libraryScroll,
-                                    selected: _selected,
-                                    onToggle: (id) => setState(
-                                      () => _selected.contains(id) ? _selected.remove(id) : _selected.add(id),
-                                    ),
-                                    onClearSelection: () => setState(_selected.clear),
-                                    onAddSelected: _addSelectedTo,
-                                  )
-                                : _PlaylistView(
-                                    controller: _c,
-                                    scrollController: _playlistScroll,
-                                    onOpenTransition: _openTransition,
-                                    onExport: _export,
-                                    onRename: () {
-                                      final p = _c.detail?.info;
-                                      if (p != null) _renamePlaylist(p);
-                                    },
-                                  ),
+          body: CallbackShortcuts(
+            bindings: {const SingleActivator(LogicalKeyboardKey.space): _c.togglePlayback},
+            child: Focus(
+              autofocus: true,
+              child: _NowPlayingTint(
+                controller: _c,
+                builder: (context, tint) => AmbientBackground(
+                  tint: tint,
+                  child: BackdropGroup(
+                    child: Stack(
+                      children: [
+                        // Content runs edge to edge and scrolls under the floating glass.
+                        Positioned(left: contentLeft, top: 0, right: 0, bottom: 0, child: content),
+                        if (wide)
+                          Positioned(
+                            left: 12,
+                            top: topInset + 6,
+                            bottom: 12 + pad.bottom,
+                            width: _sidebarWidth - 12,
+                            child: Glass(
+                              weight: GlassWeight.thick,
+                              borderRadius: const BorderRadius.all(Radius.circular(22)),
+                              child: sidebar,
+                            ),
                           ),
-                        ],
-                      ),
+                        Positioned(
+                          left: 0,
+                          right: 0,
+                          top: 0,
+                          child: _TopBar(
+                            controller: _c,
+                            topPadding: pad.top,
+                            height: _barHeight,
+                            showMenu: !wide,
+                            onMenu: () => _scaffold.currentState?.openDrawer(),
+                          ),
+                        ),
+                        Positioned(
+                          left: contentLeft + 12,
+                          right: 12,
+                          bottom: 12 + pad.bottom,
+                          child: _MeasureHeight(
+                            onHeight: (h) => _bottomStack.value = h,
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                _SelectionBar(
+                                  controller: _c,
+                                  count: _c.selectedPlaylistId == null ? _selected.length : 0,
+                                  onAdd: _addSelectedTo,
+                                  onClear: () => setState(_selected.clear),
+                                ),
+                                _NowPlayingBar(controller: _c),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                    _NowPlayingBar(controller: _c),
-                  ],
+                  ),
                 ),
               ),
             ),
@@ -281,44 +345,118 @@ class _LibraryPlaylistScreenState extends State<LibraryPlaylistScreen> {
   }
 }
 
+/// Where the floating glass sits, so scrolling content can start below the top bar and end above
+/// the bottom stack.
+class _Insets {
+  const _Insets({required this.top, required this.bottom, required this.safeBottom});
+  final double top;
+  final ValueListenable<double> bottom;
+  final double safeBottom;
+
+  EdgeInsets list(double bottomHeight, {double horizontal = 16}) =>
+      EdgeInsets.fromLTRB(horizontal, 0, horizontal, bottomHeight + safeBottom + 36);
+}
+
+/// Reports its child's height after layout (for the floating bottom stack).
+class _MeasureHeight extends SingleChildRenderObjectWidget {
+  const _MeasureHeight({required this.onHeight, required super.child});
+  final ValueChanged<double> onHeight;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => _RenderMeasureHeight(onHeight);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderMeasureHeight renderObject) => renderObject.onHeight = onHeight;
+}
+
+class _RenderMeasureHeight extends RenderProxyBox {
+  _RenderMeasureHeight(this.onHeight);
+  ValueChanged<double> onHeight;
+  double? _last;
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    final h = size.height;
+    if (h != _last) {
+      _last = h;
+      WidgetsBinding.instance.addPostFrameCallback((_) => onHeight(h));
+    }
+  }
+}
+
+/// Glow colour for the ambient background: the playing track's artwork, else the open
+/// playlist's first track, else the accent.
+class _NowPlayingTint extends StatelessWidget {
+  const _NowPlayingTint({required this.controller, required this.builder});
+  final DjxController controller;
+  final Widget Function(BuildContext context, Color? tint) builder;
+
+  @override
+  Widget build(BuildContext context) {
+    return PlaybackSelect<int>(
+      listenable: controller.playback,
+      select: (s) => s == null || s.mode == djx.PlaybackMode.idle ? -1 : s.trackId,
+      builder: (context, trackId) {
+        var track = trackId >= 0 ? controller.trackById(trackId) : null;
+        final d = controller.detail;
+        if (track == null && controller.selectedPlaylistId != null && d != null && d.tracks.isNotEmpty) {
+          track = d.tracks.first;
+        }
+        return ArtworkTintBuilder(path: track?.coverPath, seed: track?.title, builder: builder);
+      },
+    );
+  }
+}
+
 // ------------------------------------------------------------------------------------------------
 
+/// Edge-to-edge glass chrome; the list scrolls underneath it.
 class _TopBar extends StatelessWidget {
-  const _TopBar({required this.controller, required this.showMenu, required this.onMenu});
+  const _TopBar({
+    required this.controller,
+    required this.topPadding,
+    required this.height,
+    required this.showMenu,
+    required this.onMenu,
+  });
   final DjxController controller;
+  final double topPadding;
+  final double height;
   final bool showMenu;
   final VoidCallback onMenu;
 
   @override
   Widget build(BuildContext context) {
     final compact = MediaQuery.sizeOf(context).width < 600;
-    return Container(
-      height: 60,
-      padding: const EdgeInsets.symmetric(horizontal: 12),
-      decoration: const BoxDecoration(
-        border: Border(bottom: BorderSide(color: DjxColors.divider)),
-      ),
-      child: Row(
-        children: [
-          if (showMenu) IconButton(onPressed: onMenu, icon: const Icon(Icons.menu_rounded), tooltip: 'Playlists'),
-          const _Logo(),
-          const SizedBox(width: 16),
-          Expanded(child: _ImportStatus(controller: controller)),
-          const SizedBox(width: 8),
-          _ActionButton(
-            icon: Icons.library_music_rounded,
-            label: compact ? null : 'Add Audio Files',
-            tooltip: 'Add audio files (MP3, OPUS, FLAC, AAC, M4A, WAV, OGG, ALAC, AIFF, WMA)',
-            onTap: controller.pickAndImportFiles,
-          ),
-          const SizedBox(width: 8),
-          _ActionButton(
-            icon: Icons.create_new_folder_rounded,
-            label: compact ? null : 'Add Folder',
-            tooltip: 'Add a music folder (scanned recursively)',
-            onTap: controller.pickAndImportFolder,
-          ),
-        ],
+    return Glass(
+      weight: GlassWeight.chrome,
+      borderRadius: BorderRadius.zero,
+      child: Container(
+        height: height + topPadding,
+        padding: EdgeInsets.fromLTRB(12, topPadding, 12, 0),
+        child: Row(
+          children: [
+            if (showMenu) IconButton(onPressed: onMenu, icon: const Icon(Icons.menu_rounded), tooltip: 'Playlists'),
+            const _Logo(),
+            const SizedBox(width: 16),
+            Expanded(child: _ImportStatus(controller: controller)),
+            const SizedBox(width: 8),
+            _ActionButton(
+              icon: Icons.library_music_rounded,
+              label: compact ? null : 'Add Audio Files',
+              tooltip: 'Add audio files (MP3, OPUS, FLAC, AAC, M4A, WAV, OGG, ALAC, AIFF, WMA)',
+              onTap: controller.pickAndImportFiles,
+            ),
+            const SizedBox(width: 8),
+            _ActionButton(
+              icon: Icons.create_new_folder_rounded,
+              label: compact ? null : 'Add Folder',
+              tooltip: 'Add a music folder (scanned recursively)',
+              onTap: controller.pickAndImportFolder,
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -336,7 +474,7 @@ class _Logo extends StatelessWidget {
         const SizedBox(width: 10),
         const Text(
           'DJX',
-          style: TextStyle(color: DjxColors.textPrimary, fontSize: 20, fontWeight: FontWeight.w900, letterSpacing: 1),
+          style: TextStyle(color: DjxColors.textPrimary, fontSize: 20, fontWeight: FontWeight.w900, letterSpacing: 1.2),
         ),
       ],
     );
@@ -392,9 +530,11 @@ class _ActionButton extends StatelessWidget {
     final fg = filled ? DjxColors.background : DjxColors.textPrimary;
     // A filled button without onTap is a decoration for a parent (e.g. a popup menu anchor).
     final disabled = onTap == null && !filled;
+    // Translucent "vibrant" fill rather than blurred glass: these sit on the chrome or on the
+    // header, and glass must not stack on glass.
     final button = Material(
-      color: filled ? DjxColors.accent : DjxColors.elevated,
-      shape: const StadiumBorder(),
+      color: filled ? DjxColors.accent : (disabled ? const Color(0x0AFFFFFF) : DjxColors.glassFill),
+      shape: StadiumBorder(side: BorderSide(color: filled ? const Color(0x33FFFFFF) : DjxColors.glassEdge)),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
@@ -420,7 +560,8 @@ class _ActionButton extends StatelessWidget {
         ),
       ),
     );
-    return tooltip == null ? button : Tooltip(message: tooltip!, child: button);
+    final pressable = Pressable(enabled: !disabled, child: button);
+    return tooltip == null ? pressable : Tooltip(message: tooltip!, child: pressable);
   }
 }
 
@@ -460,9 +601,9 @@ class _Sidebar extends StatelessWidget {
         const SizedBox(height: 18),
         Row(
           children: [
-            const Padding(
-              padding: EdgeInsets.only(left: 8),
-              child: Text('Playlists', style: DjxText.section),
+            Padding(
+              padding: const EdgeInsets.only(left: 8),
+              child: Text('PLAYLISTS', style: DjxText.vibrant(11, color: DjxColors.textSecondary)),
             ),
             const Spacer(),
             IconButton(onPressed: onNewPlaylist, icon: const Icon(Icons.add_rounded), tooltip: 'New playlist'),
@@ -520,10 +661,13 @@ class _SidebarTile extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2),
       child: Material(
-        color: selected ? DjxColors.elevated : Colors.transparent,
-        borderRadius: BorderRadius.circular(10),
+        color: selected ? DjxColors.glassFillStrong : Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(color: selected ? DjxColors.glassEdge : Colors.transparent),
+        ),
         child: InkWell(
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(12),
           onTap: onTap,
           child: Padding(
             padding: const EdgeInsets.fromLTRB(10, 8, 4, 8),
@@ -533,7 +677,10 @@ class _SidebarTile extends StatelessWidget {
                     Container(
                       width: 38,
                       height: 38,
-                      decoration: BoxDecoration(color: DjxColors.stage, borderRadius: BorderRadius.circular(8)),
+                      decoration: BoxDecoration(
+                        color: selected ? DjxColors.accentDim : DjxColors.glassFill,
+                        borderRadius: BorderRadius.circular(9),
+                      ),
                       child: Icon(icon, size: 20, color: selected ? DjxColors.accent : DjxColors.textSecondary),
                     ),
                 const SizedBox(width: 12),
@@ -545,7 +692,7 @@ class _SidebarTile extends StatelessWidget {
                         title,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: DjxText.title.copyWith(fontSize: 14),
+                        style: DjxText.vibrant(14, weight: selected ? FontWeight.w700 : FontWeight.w600),
                       ),
                       Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis, style: DjxText.meta),
                     ],
@@ -574,6 +721,7 @@ class _PlaylistView extends StatelessWidget {
   const _PlaylistView({
     required this.controller,
     required this.scrollController,
+    required this.insets,
     required this.onOpenTransition,
     required this.onExport,
     required this.onRename,
@@ -581,6 +729,7 @@ class _PlaylistView extends StatelessWidget {
 
   final DjxController controller;
   final ScrollController scrollController;
+  final _Insets insets;
   final ValueChanged<int> onOpenTransition;
   final VoidCallback onExport;
   final VoidCallback onRename;
@@ -589,6 +738,13 @@ class _PlaylistView extends StatelessWidget {
   Widget build(BuildContext context) {
     final d = controller.detail;
     if (d == null) return const Center(child: CircularProgressIndicator());
+    return ValueListenableBuilder<double>(
+      valueListenable: insets.bottom,
+      builder: (context, bottom, _) => _list(context, d, insets.list(bottom)),
+    );
+  }
+
+  Widget _list(BuildContext context, djx.PlaylistDetail d, EdgeInsets padding) {
     final tracks = d.tracks;
     final mix = d.info.mixEnabled;
     // Only (here?, playing, current track, current transition) matter to the list; the ~60 Hz
@@ -603,9 +759,23 @@ class _PlaylistView extends StatelessWidget {
         final (_, playing, currentTrack, currentTransition) = sel;
         return ReorderableListView.builder(
           scrollController: scrollController,
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+          padding: padding,
           buildDefaultDragHandles: false,
+          // Lifted rows become a small glass card while dragging.
+          proxyDecorator: (child, index, animation) => AnimatedBuilder(
+            animation: animation,
+            builder: (context, child) => Transform.scale(
+              scale: 1 + 0.02 * Curves.easeOut.transform(animation.value),
+              child: Glass(
+                weight: GlassWeight.thin,
+                borderRadius: const BorderRadius.all(Radius.circular(14)),
+                child: child!,
+              ),
+            ),
+            child: child,
+          ),
           header: _PlaylistHeader(
+            topInset: insets.top,
             controller: controller,
             detail: d,
             playing: playing,
@@ -663,6 +833,7 @@ class _PlaylistView extends StatelessWidget {
 
 class _PlaylistHeader extends StatelessWidget {
   const _PlaylistHeader({
+    required this.topInset,
     required this.controller,
     required this.detail,
     required this.playing,
@@ -670,6 +841,7 @@ class _PlaylistHeader extends StatelessWidget {
     required this.onRename,
   });
 
+  final double topInset;
   final DjxController controller;
   final djx.PlaylistDetail detail;
   final bool playing;
@@ -683,7 +855,7 @@ class _PlaylistHeader extends StatelessWidget {
     final hasTracks = d.tracks.isNotEmpty;
     final pending = d.tracks.where((t) => t.analysis == djx.AnalysisState.pending).length;
     return Padding(
-      padding: const EdgeInsets.only(top: 20, bottom: 12),
+      padding: EdgeInsets.only(top: topInset + 24, bottom: 12, left: 4, right: 4),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -696,14 +868,9 @@ class _PlaylistHeader extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text(
-                      'PLAYLIST',
-                      style: TextStyle(
-                        color: DjxColors.textSecondary,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 1.2,
-                      ),
+                    Text(
+                      d.info.mixEnabled ? 'PLAYLIST · MIX' : 'PLAYLIST',
+                      style: DjxText.vibrant(11, color: DjxColors.textSecondary).copyWith(letterSpacing: 1.4),
                     ),
                     const SizedBox(height: 4),
                     GestureDetector(
@@ -712,7 +879,11 @@ class _PlaylistHeader extends StatelessWidget {
                         d.info.name,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
-                        style: DjxText.heading.copyWith(fontSize: compact ? 22 : 32),
+                        style: DjxText.heading.copyWith(
+                          fontSize: compact ? 24 : 36,
+                          height: 1.05,
+                          letterSpacing: compact ? -0.5 : -0.9,
+                        ),
                       ),
                     ),
                     const SizedBox(height: 6),
@@ -720,7 +891,7 @@ class _PlaylistHeader extends StatelessWidget {
                       '${d.tracks.length} track${d.tracks.length == 1 ? '' : 's'} · ${_formatLong(d.mixDurationSecs)}'
                       '${d.info.mixEnabled ? ' mix' : ''}'
                       '${pending > 0 ? ' · analysing $pending' : ''}',
-                      style: DjxText.subtitle,
+                      style: DjxText.vibrant(13, color: DjxColors.textSecondary, weight: FontWeight.w500),
                     ),
                   ],
                 ),
@@ -805,7 +976,15 @@ class _HeaderArtworkState extends State<_HeaderArtwork> {
         onExit: (_) => setState(() => _hover = false),
         child: Stack(
           children: [
-            PlaylistArtwork(info: widget.info, size: widget.size),
+            DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(12),
+                boxShadow: const [
+                  BoxShadow(color: Color(0x80000000), blurRadius: 30, spreadRadius: -6, offset: Offset(0, 14)),
+                ],
+              ),
+              child: PlaylistArtwork(info: widget.info, size: widget.size),
+            ),
             Positioned.fill(
               child: AnimatedOpacity(
                 duration: const Duration(milliseconds: 150),
@@ -833,15 +1012,27 @@ class _PlayButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return Tooltip(
       message: playing ? 'Pause' : 'Play mix',
-      child: Material(
-        color: enabled ? DjxColors.accent : DjxColors.pill,
-        shape: const CircleBorder(),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: enabled ? onTap : null,
-          child: SizedBox.square(
-            dimension: 48,
-            child: PlayPauseGlyph(playing: playing, size: 30, color: DjxColors.background),
+      child: Pressable(
+        enabled: enabled,
+        scale: 0.94,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            boxShadow: enabled
+                ? const [BoxShadow(color: Color(0x5522C55E), blurRadius: 22, spreadRadius: -2, offset: Offset(0, 6))]
+                : null,
+          ),
+          child: Material(
+            color: enabled ? DjxColors.accent : DjxColors.glassFill,
+            shape: const CircleBorder(),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: enabled ? onTap : null,
+              child: SizedBox.square(
+                dimension: 52,
+                child: PlayPauseGlyph(playing: playing, size: 32, color: DjxColors.background),
+              ),
+            ),
           ),
         ),
       ),
@@ -862,32 +1053,34 @@ class _MixToggle extends StatelessWidget {
       label: 'Mix',
       child: Tooltip(
         message: enabled ? 'Mix on: beat-matched transitions' : 'Mix off: play tracks back to back',
-        child: Material(
-          color: enabled ? DjxColors.textPrimary : DjxColors.elevated,
-          shape: StadiumBorder(side: BorderSide(color: enabled ? DjxColors.textPrimary : DjxColors.divider)),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: () => onChanged(!enabled),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    Icons.shuffle_on_rounded,
-                    size: 18,
-                    color: enabled ? DjxColors.background : DjxColors.textPrimary,
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    'Mix',
-                    style: TextStyle(
+        child: Pressable(
+          child: Material(
+            color: enabled ? DjxColors.textPrimary : DjxColors.glassFill,
+            shape: StadiumBorder(side: BorderSide(color: enabled ? DjxColors.textPrimary : DjxColors.glassEdge)),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: () => onChanged(!enabled),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.shuffle_on_rounded,
+                      size: 18,
                       color: enabled ? DjxColors.background : DjxColors.textPrimary,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w800,
                     ),
-                  ),
-                ],
+                    const SizedBox(width: 8),
+                    Text(
+                      'Mix',
+                      style: TextStyle(
+                        color: enabled ? DjxColors.background : DjxColors.textPrimary,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -952,10 +1145,13 @@ class _PlaylistTrackRow extends StatelessWidget {
     final compact = MediaQuery.sizeOf(context).width < 600;
     final ready = track.analysis == djx.AnalysisState.ready;
     return Material(
-      color: current ? DjxColors.elevated : Colors.transparent,
-      borderRadius: BorderRadius.circular(10),
+      color: current ? DjxColors.glassFillStrong : Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: current ? DjxColors.glassEdge : Colors.transparent),
+      ),
       child: InkWell(
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(14),
         onDoubleTap: onPlay,
         onTap: compact ? onPlay : null,
         child: Padding(
@@ -979,7 +1175,11 @@ class _PlaylistTrackRow extends StatelessWidget {
                       track.title,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: DjxText.title.copyWith(color: current ? DjxColors.accent : DjxColors.textPrimary),
+                      style: DjxText.vibrant(
+                        15,
+                        color: current ? DjxColors.accent : DjxColors.textPrimary,
+                        weight: FontWeight.w600,
+                      ),
                     ),
                     Text(
                       track.artist.isEmpty ? 'Unknown artist' : track.artist,
@@ -1070,172 +1270,258 @@ class _LibraryView extends StatelessWidget {
   const _LibraryView({
     required this.controller,
     required this.scrollController,
+    required this.insets,
     required this.selected,
     required this.onToggle,
-    required this.onClearSelection,
-    required this.onAddSelected,
   });
 
   final DjxController controller;
   final ScrollController scrollController;
+  final _Insets insets;
   final Set<int> selected;
   final ValueChanged<int> onToggle;
-  final VoidCallback onClearSelection;
-
-  /// `null` means "new playlist".
-  final ValueChanged<int?> onAddSelected;
 
   @override
   Widget build(BuildContext context) {
     final tracks = controller.tracks;
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
-          child: Row(
-            children: [
-              const Expanded(child: Text('All tracks', style: DjxText.heading)),
-              if (selected.isNotEmpty) ...[
-                Text('${selected.length} selected', style: DjxText.meta),
-                const SizedBox(width: 10),
-                PopupMenuButton<int?>(
-                  tooltip: 'Add to playlist',
-                  onSelected: onAddSelected,
-                  itemBuilder: (_) => [
-                    for (final p in controller.playlists) PopupMenuItem<int?>(value: p.id, child: Text(p.name)),
-                    const PopupMenuItem<int?>(value: null, child: Text('New playlist…')),
-                  ],
-                  child: const _ActionButton(
-                    icon: Icons.playlist_add_rounded,
-                    label: 'Add to playlist',
-                    onTap: null,
-                    filled: true,
-                  ),
-                ),
-                IconButton(
-                  onPressed: onClearSelection,
-                  icon: const Icon(Icons.close_rounded),
-                  tooltip: 'Clear selection',
-                ),
-              ],
-            ],
+    return ValueListenableBuilder<double>(
+      valueListenable: insets.bottom,
+      builder: (context, bottom, _) => CustomScrollView(
+        controller: scrollController,
+        slivers: [
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(20, insets.top + 24, 20, 12),
+            sliver: SliverToBoxAdapter(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.baseline,
+                textBaseline: TextBaseline.alphabetic,
+                children: [
+                  Text('All tracks', style: DjxText.heading.copyWith(fontSize: 30, letterSpacing: -0.8)),
+                  const SizedBox(width: 12),
+                  if (tracks.isNotEmpty)
+                    Text(
+                      '${tracks.length} track${tracks.length == 1 ? '' : 's'}',
+                      style: DjxText.vibrant(13, color: DjxColors.textSecondary, weight: FontWeight.w500),
+                    ),
+                ],
+              ),
+            ),
           ),
-        ),
-        Expanded(
-          child: tracks.isEmpty
-              ? const Center(
-                  child: Text(
-                    'Your library is empty.\nAdd audio files or a music folder to get started.',
-                    textAlign: TextAlign.center,
-                    style: DjxText.subtitle,
-                  ),
-                )
-              : ListView.builder(
-                  controller: scrollController,
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
-                  itemCount: tracks.length,
-                  itemExtent: 92,
-                  itemBuilder: (context, i) {
-                    final t = tracks[i];
-                    final isSelected = selected.contains(t.id);
-                    final ready = t.analysis == djx.AnalysisState.ready;
-                    // BPM · key · format · duration, under the title.
-                    final meta = [
-                      if (ready) formatBpm(t.bpm).replaceAll('bpm', 'BPM'),
-                      if (ready && t.camelot.isNotEmpty) t.camelot,
-                      if (t.codec.isNotEmpty) t.codec,
-                      formatClock(t.durationSecs),
-                    ];
-                    return Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 4),
-                      child: Material(
-                        color: isSelected ? DjxColors.elevated : Colors.transparent,
-                        borderRadius: BorderRadius.circular(12),
-                        child: InkWell(
-                          borderRadius: BorderRadius.circular(12),
-                          onTap: () => onToggle(t.id),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                            child: Row(
-                              children: [
-                                Checkbox(
-                                  value: isSelected,
-                                  onChanged: (_) => onToggle(t.id),
-                                  activeColor: DjxColors.accent,
-                                  checkColor: DjxColors.background,
-                                ),
-                                const SizedBox(width: 4),
-                                CoverArt(path: t.coverPath, size: 56, radius: 8, seed: t.title),
-                                const SizedBox(width: 16),
-                                Expanded(
-                                  child: Column(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Text(t.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: DjxText.title),
-                                      const SizedBox(height: 2),
-                                      Text(
-                                        [
-                                          t.artist.isEmpty ? 'Unknown artist' : t.artist,
-                                          if (t.album.isNotEmpty) t.album,
-                                        ].join(' · '),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: DjxText.subtitle,
-                                      ),
-                                      const SizedBox(height: 3),
-                                      Row(
-                                        children: [
-                                          if (ready && t.camelot.isNotEmpty) ...[
-                                            CamelotBadge(t.camelot, compact: true),
-                                            const SizedBox(width: 8),
-                                          ],
-                                          Flexible(
-                                            child: Text(
-                                              (ready ? meta.where((m) => m != t.camelot) : ['Analysing…', ...meta])
-                                                  .join('  ·  '),
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: DjxText.meta.copyWith(color: DjxColors.textMuted, fontSize: 11.5),
-                                            ),
-                                          ),
+          if (tracks.isEmpty)
+            const SliverFillRemaining(
+              hasScrollBody: false,
+              child: Center(
+                child: Text(
+                  'Your library is empty.\nAdd audio files or a music folder to get started.',
+                  textAlign: TextAlign.center,
+                  style: DjxText.subtitle,
+                ),
+              ),
+            )
+          else
+            SliverPadding(
+              padding: insets.list(bottom),
+              sliver: SliverFixedExtentList(
+                itemExtent: 92,
+                delegate: SliverChildBuilderDelegate(childCount: tracks.length, (context, i) {
+                  final t = tracks[i];
+                  final isSelected = selected.contains(t.id);
+                  final ready = t.analysis == djx.AnalysisState.ready;
+                  // BPM · key · format · duration, under the title.
+                  final meta = [
+                    if (ready) formatBpm(t.bpm).replaceAll('bpm', 'BPM'),
+                    if (ready && t.camelot.isNotEmpty) t.camelot,
+                    if (t.codec.isNotEmpty) t.codec,
+                    formatClock(t.durationSecs),
+                  ];
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Material(
+                      color: isSelected ? const Color(0x1A22C55E) : Colors.transparent,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        side: BorderSide(color: isSelected ? const Color(0x5922C55E) : Colors.transparent),
+                      ),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(14),
+                        onTap: () => onToggle(t.id),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                          child: Row(
+                            children: [
+                              Checkbox(
+                                value: isSelected,
+                                onChanged: (_) => onToggle(t.id),
+                                activeColor: DjxColors.accent,
+                                checkColor: DjxColors.background,
+                              ),
+                              const SizedBox(width: 4),
+                              CoverArt(path: t.coverPath, size: 56, radius: 10, seed: t.title),
+                              const SizedBox(width: 16),
+                              Expanded(
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      t.title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: DjxText.vibrant(15, weight: FontWeight.w600),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      [
+                                        t.artist.isEmpty ? 'Unknown artist' : t.artist,
+                                        if (t.album.isNotEmpty) t.album,
+                                      ].join(' · '),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: DjxText.subtitle,
+                                    ),
+                                    const SizedBox(height: 3),
+                                    Row(
+                                      children: [
+                                        if (ready && t.camelot.isNotEmpty) ...[
+                                          CamelotBadge(t.camelot, compact: true),
+                                          const SizedBox(width: 8),
                                         ],
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                _AnalysisIndicator(track: t, onRetry: () => controller.reanalyze(t.id)),
-                                PopupMenuButton<String>(
-                                  tooltip: 'Track options',
-                                  icon: const Icon(Icons.more_horiz_rounded, size: 18, color: DjxColors.textSecondary),
-                                  onSelected: (v) async {
-                                    if (v == 'analyze') {
-                                      await controller.reanalyze(t.id);
-                                    } else if (v == 'delete') {
-                                      await controller.removeFromLibrary(t.id);
-                                    } else if (v.startsWith('add:')) {
-                                      await controller.addToPlaylist(int.parse(v.substring(4)), [t.id]);
-                                      controller.toast('Added "${t.title}"');
-                                    }
-                                  },
-                                  itemBuilder: (_) => [
-                                    for (final p in controller.playlists)
-                                      PopupMenuItem(value: 'add:${p.id}', child: Text('Add to ${p.name}')),
-                                    const PopupMenuItem(value: 'analyze', child: Text('Re-analyse')),
-                                    const PopupMenuItem(value: 'delete', child: Text('Remove from library')),
+                                        Flexible(
+                                          child: Text(
+                                            (ready ? meta.where((m) => m != t.camelot) : ['Analysing…', ...meta]).join(
+                                              '  ·  ',
+                                            ),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: DjxText.meta.copyWith(color: DjxColors.textMuted, fontSize: 11.5),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
                                   ],
                                 ),
-                              ],
-                            ),
+                              ),
+                              const SizedBox(width: 8),
+                              _AnalysisIndicator(track: t, onRetry: () => controller.reanalyze(t.id)),
+                              PopupMenuButton<String>(
+                                tooltip: 'Track options',
+                                icon: const Icon(Icons.more_horiz_rounded, size: 18, color: DjxColors.textSecondary),
+                                onSelected: (v) async {
+                                  if (v == 'analyze') {
+                                    await controller.reanalyze(t.id);
+                                  } else if (v == 'delete') {
+                                    await controller.removeFromLibrary(t.id);
+                                  } else if (v.startsWith('add:')) {
+                                    await controller.addToPlaylist(int.parse(v.substring(4)), [t.id]);
+                                    controller.toast('Added "${t.title}"');
+                                  }
+                                },
+                                itemBuilder: (_) => [
+                                  for (final p in controller.playlists)
+                                    PopupMenuItem(value: 'add:${p.id}', child: Text('Add to ${p.name}')),
+                                  const PopupMenuItem(value: 'analyze', child: Text('Re-analyse')),
+                                  const PopupMenuItem(value: 'delete', child: Text('Remove from library')),
+                                ],
+                              ),
+                            ],
                           ),
                         ),
                       ),
-                    );
-                  },
+                    ),
+                  );
+                }),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Floating glass bar for a multi-selection in All tracks (stays reachable however far the list
+/// is scrolled). Materializes from the bottom edge and leaves the same way.
+class _SelectionBar extends StatelessWidget {
+  const _SelectionBar({required this.controller, required this.count, required this.onAdd, required this.onClear});
+  final DjxController controller;
+  final int count;
+
+  /// `null` means "new playlist".
+  final ValueChanged<int?> onAdd;
+  final VoidCallback onClear;
+
+  @override
+  Widget build(BuildContext context) {
+    final Widget bar = count == 0
+        ? const SizedBox(width: double.infinity, key: ValueKey('none'))
+        : Padding(
+            key: const ValueKey('bar'),
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Center(
+              child: Glass(
+                weight: GlassWeight.regular,
+                borderRadius: const BorderRadius.all(Radius.circular(999)),
+                padding: const EdgeInsets.fromLTRB(18, 6, 6, 6),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text('$count selected', style: DjxText.vibrant(13)),
+                    const SizedBox(width: 14),
+                    PopupMenuButton<int>(
+                      tooltip: 'Add to playlist',
+                      position: PopupMenuPosition.over,
+                      // A null menu value reads as "dismissed", so "new playlist" uses -1.
+                      onSelected: (id) => onAdd(id < 0 ? null : id),
+                      itemBuilder: (_) => [
+                        for (final p in controller.playlists) PopupMenuItem<int>(value: p.id, child: Text(p.name)),
+                        const PopupMenuItem<int>(value: -1, child: Text('New playlist…')),
+                      ],
+                      child: const _ActionButton(
+                        icon: Icons.playlist_add_rounded,
+                        label: 'Add to playlist',
+                        onTap: null,
+                        filled: true,
+                      ),
+                    ),
+                    IconButton(onPressed: onClear, icon: const Icon(Icons.close_rounded), tooltip: 'Clear selection'),
+                  ],
                 ),
-        ),
-      ],
+              ),
+            ),
+          );
+    return _MaterializeSwitcher(child: bar);
+  }
+}
+
+/// Enter and exit along the same path: up from the bottom edge with scale + fade, so glass reads
+/// as a material arriving rather than a plain opacity change. Reduced motion: fade only.
+class _MaterializeSwitcher extends StatelessWidget {
+  const _MaterializeSwitcher({required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final reduce = MediaQuery.disableAnimationsOf(context);
+    return AnimatedSize(
+      duration: Duration(milliseconds: reduce ? 0 : 280),
+      curve: Curves.easeOutCubic,
+      alignment: Alignment.bottomCenter,
+      child: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 240),
+        reverseDuration: const Duration(milliseconds: 180),
+        switchInCurve: Curves.easeOutCubic,
+        switchOutCurve: Curves.easeInCubic,
+        transitionBuilder: (child, anim) {
+          if (reduce) return FadeTransition(opacity: anim, child: child);
+          return FadeTransition(
+            opacity: anim,
+            child: SlideTransition(
+              position: Tween(begin: const Offset(0, 0.35), end: Offset.zero).animate(anim),
+              child: ScaleTransition(scale: Tween(begin: 0.94, end: 1.0).animate(anim), child: child),
+            ),
+          );
+        },
+        child: child,
+      ),
     );
   }
 }
@@ -1267,12 +1553,7 @@ class _NowPlayingBar extends StatelessWidget {
                 buffering: buffering,
                 duration: duration,
               );
-        return AnimatedSize(
-          duration: const Duration(milliseconds: 260),
-          curve: Curves.easeOutCubic,
-          alignment: Alignment.bottomCenter,
-          child: AnimatedSwitcher(duration: const Duration(milliseconds: 220), child: bar),
-        );
+        return _MaterializeSwitcher(child: bar);
       },
     );
   }
@@ -1299,12 +1580,10 @@ class _NowPlayingContent extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final mixing = transition >= 0;
-    return Container(
-      decoration: const BoxDecoration(
-        color: DjxColors.stage,
-        border: Border(top: BorderSide(color: DjxColors.divider)),
-      ),
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+    return Glass(
+      weight: GlassWeight.regular,
+      borderRadius: const BorderRadius.all(Radius.circular(22)),
+      padding: const EdgeInsets.fromLTRB(12, 10, 10, 8),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -1312,7 +1591,13 @@ class _NowPlayingContent extends StatelessWidget {
             children: [
               AnimatedSwitcher(
                 duration: const Duration(milliseconds: 250),
-                child: CoverArt(key: ValueKey(track?.id), path: track?.coverPath, size: 44, seed: track?.title ?? ''),
+                child: CoverArt(
+                  key: ValueKey(track?.id),
+                  path: track?.coverPath,
+                  size: 46,
+                  radius: 10,
+                  seed: track?.title ?? '',
+                ),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -1325,12 +1610,22 @@ class _NowPlayingContent extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text(track?.title ?? '—', maxLines: 1, overflow: TextOverflow.ellipsis, style: DjxText.title),
+                      Text(
+                        track?.title ?? '—',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: DjxText.vibrant(15, weight: FontWeight.w700),
+                      ),
+                      const SizedBox(height: 1),
                       Text(
                         mixing ? 'Mixing · transition ${transition + 1}' : (track?.artist ?? ''),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: DjxText.subtitle.copyWith(color: mixing ? DjxColors.accent : DjxColors.textSecondary),
+                        style: DjxText.vibrant(
+                          13,
+                          color: mixing ? DjxColors.accent : DjxColors.textSecondary,
+                          weight: FontWeight.w500,
+                        ),
                       ),
                     ],
                   ),

@@ -5,6 +5,7 @@ import 'package:djx/src/rust/api.dart' as djx;
 import 'package:djx/state/djx_controller.dart';
 import 'package:djx/state/media_session.dart';
 import 'package:djx/theme/djx_theme.dart';
+import 'package:djx/theme/glass.dart';
 import 'package:djx/widgets/cover_art.dart';
 import 'package:djx/widgets/export_dialog.dart';
 import 'package:djx/widgets/playlist_artwork.dart';
@@ -127,6 +128,33 @@ void main() {
     playhead.value = 25;
     await tester.pump();
     expect(tester.takeException(), isNull);
+  });
+
+  group('glass', () {
+    test('artwork tint favours the colourful pixels', () {
+      // Three grey pixels and one saturated red one.
+      final rgba = Uint8List.fromList([128, 128, 128, 255, 120, 120, 120, 255, 140, 140, 140, 255, 230, 20, 30, 255]);
+      final c = ArtworkTint.vividAverage(rgba)!;
+      final hsl = HSLColor.fromColor(c);
+      expect(hsl.hue < 20 || hsl.hue > 340, isTrue, reason: 'reddish, got ${hsl.hue}');
+      expect(hsl.saturation, greaterThanOrEqualTo(0.45));
+      expect(ArtworkTint.fromSeed('Neon Avenue'), ArtworkTint.fromSeed('Neon Avenue'));
+    });
+
+    testWidgets('glass falls back to a solid fill when high contrast is on', (tester) async {
+      Widget app(bool hc) => MaterialApp(
+        home: MediaQuery(
+          data: MediaQueryData(highContrast: hc),
+          child: const AmbientBackground(
+            child: Center(child: Glass(child: SizedBox(width: 100, height: 40))),
+          ),
+        ),
+      );
+      await tester.pumpWidget(app(false));
+      expect(find.byType(BackdropFilter), findsOneWidget);
+      await tester.pumpWidget(app(true));
+      expect(find.byType(BackdropFilter), findsNothing);
+    });
   });
 
   group('media session', () {

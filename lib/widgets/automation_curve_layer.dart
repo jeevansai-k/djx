@@ -1,4 +1,5 @@
 import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/mix_models.dart';
@@ -114,7 +115,14 @@ class CurveGeometry {
   }
 }
 
-enum _DragMode { none, node, slip, scrub }
+enum _DragMode { none, node, slip, scrub, pinch }
+
+/// How far two fingers must spread (or close) for one bars step. Re-armed after each step, so a
+/// long pinch walks 2 → 4 → 8 → 16 level by level.
+const double kPinchStepRatio = 1.3;
+
+/// Ctrl/Cmd + scroll-wheel travel for one bars step on desktop.
+const double kWheelStepPixels = 60;
 
 /// Interactive Cyan/Yellow/Pink automation curves drawn across both waveforms.
 ///
@@ -123,6 +131,8 @@ enum _DragMode { none, node, slip, scrub }
 /// * double-tap, right-click or long-press a node to delete it
 /// * drag the lower waveform sideways to slip the incoming track by whole beats
 /// * tap or drag elsewhere to move the playhead
+/// * pinch out (two fingers apart) for a longer overlap, pinch in for a shorter one; Ctrl + wheel
+///   or a trackpad pinch does the same on desktop
 class AutomationCurveLayer extends StatefulWidget {
   const AutomationCurveLayer({
     super.key,
@@ -138,6 +148,7 @@ class AutomationCurveLayer extends StatefulWidget {
     required this.onSeek,
     required this.onSlip,
     required this.onSlipEnd,
+    this.onZoomStep,
   });
 
   final TransitionDraft draft;
@@ -163,6 +174,9 @@ class AutomationCurveLayer extends StatefulWidget {
   final ValueChanged<int> onSlip;
   final VoidCallback onSlipEnd;
 
+  /// Pinch zoom: `+1` = one level more bars (fingers apart), `-1` = one level fewer.
+  final ValueChanged<int>? onZoomStep;
+
   @override
   State<AutomationCurveLayer> createState() => _AutomationCurveLayerState();
 }
@@ -176,6 +190,17 @@ class _AutomationCurveLayerState extends State<AutomationCurveLayer> {
   CurveNodeRef? _lastTapNode;
   DateTime _lastTapTime = DateTime.fromMillisecondsSinceEpoch(0);
   MouseCursor _cursor = SystemMouseCursors.precise;
+
+  /// Two or more fingers have touched during this gesture; stays set until every finger lifts so
+  /// the last finger up does not turn into a scrub or slip.
+  bool _pinching = false;
+  double _pinchBase = 1;
+  double _wheel = 0;
+
+  /// Where the first finger of the current gesture went down. The scale recognizer reports its
+  /// start point after the touch slop, so nodes are hit-tested here instead.
+  final Map<int, Offset> _down = {};
+  Offset? _firstDown;
 
   CurveGeometry _geometry(Size size) =>
       CurveGeometry(draft: widget.draft, viewport: widget.viewport, size: size, focus: widget.focus);
@@ -263,9 +288,57 @@ class _AutomationCurveLayerState extends State<AutomationCurveLayer> {
     }
   }
 
-  void _onPanStart(DragStartDetails d, Size size) {
+  void _onScaleStart(ScaleStartDetails d, Size size) {
+    if (d.pointerCount >= 2) {
+      _pinching = true;
+      _mode = _DragMode.pinch;
+      _pinchBase = 1;
+      return;
+    }
+    if (_pinching) return;
+    _onPanStart(_firstDown ?? d.localFocalPoint, size);
+  }
+
+  void _onScaleUpdate(ScaleUpdateDetails d, Size size) {
+    if (_mode == _DragMode.pinch) {
+      if (d.pointerCount < 2) return;
+      final ratio = d.scale / _pinchBase;
+      if (ratio >= kPinchStepRatio) {
+        _pinchBase = d.scale;
+        widget.onZoomStep?.call(1);
+      } else if (ratio <= 1 / kPinchStepRatio) {
+        _pinchBase = d.scale;
+        widget.onZoomStep?.call(-1);
+      }
+      return;
+    }
+    _onPanUpdate(d.localFocalPoint, size);
+  }
+
+  void _onScaleEnd(ScaleEndDetails d) {
+    _onPanEnd();
+    // The recognizer also ends (and restarts) a phase whenever a finger is added or lifted.
+    if (d.pointerCount == 0) _pinching = false;
+  }
+
+  void _onPointerSignal(PointerSignalEvent e) {
+    if (e is! PointerScrollEvent || widget.onZoomStep == null) return;
+    final keys = HardwareKeyboard.instance;
+    if (!keys.isControlPressed && !keys.isMetaPressed) return;
+    GestureBinding.instance.pointerSignalResolver.register(e, (event) {
+      final dy = (event as PointerScrollEvent).scrollDelta.dy;
+      if (_wheel != 0 && dy.sign != _wheel.sign) _wheel = 0;
+      _wheel += dy;
+      if (_wheel.abs() >= kWheelStepPixels) {
+        // Wheel up (away from you) zooms in: more bars, like spreading two fingers.
+        widget.onZoomStep?.call(_wheel < 0 ? 1 : -1);
+        _wheel = 0;
+      }
+    });
+  }
+
+  void _onPanStart(Offset p, Size size) {
     final g = _geometry(size);
-    final p = d.localPosition;
     final node = g.hitNode(p);
     if (node != null) {
       _mode = _DragMode.node;
@@ -282,8 +355,7 @@ class _AutomationCurveLayerState extends State<AutomationCurveLayer> {
     widget.onSeek(widget.viewport.xToBeat(p.dx, size.width));
   }
 
-  void _onPanUpdate(DragUpdateDetails d, Size size) {
-    final p = d.localPosition;
+  void _onPanUpdate(Offset p, Size size) {
     switch (_mode) {
       case _DragMode.node:
         final ref = _active;
@@ -300,6 +372,7 @@ class _AutomationCurveLayerState extends State<AutomationCurveLayer> {
       case _DragMode.scrub:
         widget.onSeek(widget.viewport.xToBeat(p.dx, size.width));
       case _DragMode.none:
+      case _DragMode.pinch:
         break;
     }
   }
@@ -312,6 +385,7 @@ class _AutomationCurveLayerState extends State<AutomationCurveLayer> {
         widget.onSlipEnd();
       case _DragMode.scrub:
       case _DragMode.none:
+      case _DragMode.pinch:
         break;
     }
     _mode = _DragMode.none;
@@ -347,26 +421,35 @@ class _AutomationCurveLayerState extends State<AutomationCurveLayer> {
           cursor: _mode == _DragMode.node ? SystemMouseCursors.grabbing : _cursor,
           onHover: (e) => _onHover(e, size),
           onExit: (_) => setState(() => _hover = null),
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            // Hit-test nodes where the pointer went down, not after the touch slop.
-            dragStartBehavior: DragStartBehavior.down,
-            onTapUp: (d) => _onTapUp(d, size),
-            onSecondaryTapUp: (d) => _onSecondaryTap(d, size),
-            onLongPressStart: (d) => _onLongPress(d, size),
-            onPanStart: (d) => _onPanStart(d, size),
-            onPanUpdate: (d) => _onPanUpdate(d, size),
-            onPanEnd: (_) => _onPanEnd(),
-            onPanCancel: _onPanEnd,
-            child: CustomPaint(
-              size: size,
-              painter: AutomationCurvePainter(
-                draft: widget.draft,
-                revision: widget.revision,
-                viewport: widget.viewport,
-                focus: widget.focus,
-                active: _active,
-                hover: _hover,
+          child: Listener(
+            onPointerSignal: _onPointerSignal,
+            onPointerDown: (e) {
+              if (_down.isEmpty) _firstDown = e.localPosition;
+              _down[e.pointer] = e.localPosition;
+            },
+            onPointerUp: (e) => _down.remove(e.pointer),
+            onPointerCancel: (e) => _down.remove(e.pointer),
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              // Hit-test nodes where the pointer went down, not after the touch slop.
+              dragStartBehavior: DragStartBehavior.down,
+              onTapUp: (d) => _onTapUp(d, size),
+              onSecondaryTapUp: (d) => _onSecondaryTap(d, size),
+              onLongPressStart: (d) => _onLongPress(d, size),
+              // Scale is a superset of pan: one finger drags nodes / slips / scrubs, two pinch.
+              onScaleStart: (d) => _onScaleStart(d, size),
+              onScaleUpdate: (d) => _onScaleUpdate(d, size),
+              onScaleEnd: _onScaleEnd,
+              child: CustomPaint(
+                size: size,
+                painter: AutomationCurvePainter(
+                  draft: widget.draft,
+                  revision: widget.revision,
+                  viewport: widget.viewport,
+                  focus: widget.focus,
+                  active: _active,
+                  hover: _hover,
+                ),
               ),
             ),
           ),
