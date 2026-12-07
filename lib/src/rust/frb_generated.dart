@@ -1586,7 +1586,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TransitionView dco_decode_transition_view(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 15) throw Exception('unexpected arr length: expect 15 but see ${arr.length}');
+    if (arr.length != 18) throw Exception('unexpected arr length: expect 18 but see ${arr.length}');
     return TransitionView(
       playlistId: dco_decode_i_64(arr[0]),
       index: dco_decode_u_32(arr[1]),
@@ -1603,6 +1603,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       beatmatched: dco_decode_bool(arr[12]),
       overlapSecs: dco_decode_f_64(arr[13]),
       keyScore: dco_decode_f_64(arr[14]),
+      phraseCues: dco_decode_bool(arr[15]),
+      phraseBeats: dco_decode_i_32(arr[16]),
+      outroCue: dco_decode_bool(arr[17]),
     );
   }
 
@@ -2169,6 +2172,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_beatmatched = sse_decode_bool(deserializer);
     var var_overlapSecs = sse_decode_f_64(deserializer);
     var var_keyScore = sse_decode_f_64(deserializer);
+    var var_phraseCues = sse_decode_bool(deserializer);
+    var var_phraseBeats = sse_decode_i_32(deserializer);
+    var var_outroCue = sse_decode_bool(deserializer);
     return TransitionView(
       playlistId: var_playlistId,
       index: var_index,
@@ -2185,6 +2191,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       beatmatched: var_beatmatched,
       overlapSecs: var_overlapSecs,
       keyScore: var_keyScore,
+      phraseCues: var_phraseCues,
+      phraseBeats: var_phraseBeats,
+      outroCue: var_outroCue,
     );
   }
 
@@ -2631,6 +2640,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self.beatmatched, serializer);
     sse_encode_f_64(self.overlapSecs, serializer);
     sse_encode_f_64(self.keyScore, serializer);
+    sse_encode_bool(self.phraseCues, serializer);
+    sse_encode_i_32(self.phraseBeats, serializer);
+    sse_encode_bool(self.outroCue, serializer);
   }
 
   @protected

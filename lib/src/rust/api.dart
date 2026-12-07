@@ -803,6 +803,16 @@ class TransitionView {
   final double overlapSecs;
   final double keyScore;
 
+  /// Both cue points sit on detected phrase lines (before the slip offset). The phrases line
+  /// up while the slip is a multiple of `phrase_beats`.
+  final bool phraseCues;
+
+  /// Incoming phrase length in beats.
+  final int phraseBeats;
+
+  /// The outgoing track is mixed out where its outro starts.
+  final bool outroCue;
+
   const TransitionView({
     required this.playlistId,
     required this.index,
@@ -819,6 +829,9 @@ class TransitionView {
     required this.beatmatched,
     required this.overlapSecs,
     required this.keyScore,
+    required this.phraseCues,
+    required this.phraseBeats,
+    required this.outroCue,
   });
 
   @override
@@ -837,7 +850,10 @@ class TransitionView {
       bpmEnd.hashCode ^
       beatmatched.hashCode ^
       overlapSecs.hashCode ^
-      keyScore.hashCode;
+      keyScore.hashCode ^
+      phraseCues.hashCode ^
+      phraseBeats.hashCode ^
+      outroCue.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -858,7 +874,10 @@ class TransitionView {
           bpmEnd == other.bpmEnd &&
           beatmatched == other.beatmatched &&
           overlapSecs == other.overlapSecs &&
-          keyScore == other.keyScore;
+          keyScore == other.keyScore &&
+          phraseCues == other.phraseCues &&
+          phraseBeats == other.phraseBeats &&
+          outroCue == other.outroCue;
 }
 
 /// Trim of one playlist entry (`trimmed == false` means the whole song plays).

@@ -659,6 +659,53 @@ class _Toolbar extends StatelessWidget {
             const SizedBox(width: 12),
             Text('Slip ${offsetBeats > 0 ? '+' : ''}$offsetBeats beats', style: DjxText.meta),
           ],
+          if (view.phraseCues) ...[
+            const SizedBox(width: 12),
+            PhraseStatus(phraseBeats: view.phraseBeats, offsetBeats: offsetBeats),
+          ],
+          if (view.outroCue) ...[
+            const SizedBox(width: 12),
+            const Tooltip(
+              message:
+                  'Auto starts this transition where the outgoing track\'s outro begins, '
+                  'so its quiet tail is not played on its own.',
+              child: Text('Mixes out at the outro', style: DjxText.meta),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// "Phrase-aligned" while the incoming slip keeps both tracks' phrase lines together, else how
+/// far the slip has pushed them apart.
+class PhraseStatus extends StatelessWidget {
+  const PhraseStatus({super.key, required this.phraseBeats, required this.offsetBeats});
+  final int phraseBeats;
+  final int offsetBeats;
+
+  @override
+  Widget build(BuildContext context) {
+    final off = offsetBeats % phraseBeats; // Dart's % is non-negative for a positive divisor.
+    final aligned = off == 0;
+    final bars = phraseBeats ~/ 4;
+    final shift = off <= phraseBeats ~/ 2 ? off : off - phraseBeats;
+    final color = aligned ? DjxColors.accent : DjxColors.eq;
+    return Tooltip(
+      message: aligned
+          ? 'Both tracks\' $bars-bar phrases line up: the blend starts on a phrase line of each track.'
+          : 'The slip moves the incoming phrases ${shift.abs()} beat${shift.abs() == 1 ? '' : 's'} '
+                '${shift > 0 ? 'late' : 'early'}; slip by $phraseBeats beats or reset to line them up again.',
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(aligned ? Icons.view_week_rounded : Icons.warning_amber_rounded, size: 14, color: color),
+          const SizedBox(width: 5),
+          Text(
+            aligned ? 'Phrase-aligned' : 'Off phrase by ${shift.abs()} beat${shift.abs() == 1 ? '' : 's'}',
+            style: DjxText.meta.copyWith(color: color, fontWeight: FontWeight.w700),
+          ),
         ],
       ),
     );

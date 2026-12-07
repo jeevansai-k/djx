@@ -36,8 +36,12 @@ filter automation. Everything runs locally: no accounts, no cloud APIs, no telem
   actual overlap decide the bass-swap bar (where the incoming bass enters / outgoing bass leaves,
   on a phrase line), how each side fades (sparse intros come in early, dense outros leave fast),
   and the filters (deeper high-pass for big tempo gaps, low-passed incoming on key clashes). New
-  transitions start at 4 bars (2 when a track is too short), and cue points skip silent intros and
-  fade-out tails. Researched next steps: [docs/AUTO_MIX_OPTIONS.md](docs/AUTO_MIX_OPTIONS.md).
+  transitions start at 4 bars (2 when a track is too short). Cue points are **phrase-aware**:
+  each track's 8-bar phrase grid is found from where its bass and energy change (it need not start
+  on the first downbeat), the outgoing track is mixed out at the start of its outro (or the latest
+  phrase line that fits), and the incoming track enters on its first phrase line, so both tracks'
+  phrases line up. The editor shows "Phrase-aligned" (or how far a slip moved it off) and when Auto
+  mixes out at the outro. Silent intros and fade-out tails are skipped. Researched next steps: [docs/AUTO_MIX_OPTIONS.md](docs/AUTO_MIX_OPTIONS.md).
 - **Glass UI** (`lib/theme/glass.dart`): content scrolls under a translucent top bar, a floating
   sidebar panel and a floating now-playing card; material weight encodes hierarchy (heavier glass
   for structure, lighter for controls), with backdrop blur + saturation, top-lit hairline edges, an

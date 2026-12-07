@@ -15,4 +15,5 @@ pub mod exporter;
 mod frb_generated;
 pub mod metadata;
 pub mod mix;
+pub mod phrase;
 pub mod smart_reorder;

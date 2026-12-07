@@ -6,7 +6,7 @@ Below are methods from research and open-source projects, ranked by value for th
 
 | # | Method | What it fixes | Effort | Fits offline/Rust? |
 |---|--------|---------------|--------|--------------------|
-| 1 | Phrase-aware cue points | Transitions starting mid-phrase | Medium | Yes |
+| 1 | Phrase-aware cue points (done) | Transitions starting mid-phrase | Medium | Yes |
 | 2 | Section labels (intro/outro/drop) | Mixing over a drop or a vocal chorus | Medium–high | Model export needed |
 | 3 | Learn transition length + EQ curves from real DJ mixes | "Robotic" fades | High | Offline training, ship a small table |
 | 4 | Stem-aware transitions | Two vocals or two kick lines clashing | High | Needs a separation model |
@@ -15,7 +15,12 @@ Below are methods from research and open-source projects, ranked by value for th
 | 7 | Mixxx-style intro/outro sections | Silence and long outros eating the mix | Low | Yes |
 | 8 | Learned EQ/fader curves (GAN) | Generic curve shapes | Very high | Research grade |
 
-## 1. Phrase-aware cue points (recommended first)
+## 1. Phrase-aware cue points — done
+Implemented in `rust/src/phrase.rs` and `mix::out_cue` / `mix::in_start`: per-bar bass and
+energy change picks the 8-bar (or 4-bar) phrase grid; the outgoing cue goes to the outro start
+or the latest phrase line that fits; the incoming enters on its first phrase line.
+`rust/tests/phrases.rs` checks it end to end on analysed audio. Notes from the research:
+
 Dance music moves in 8/16/32-bar phrases. Real DJs start the blend on a phrase boundary of the
 outgoing track and land the incoming track's first big change on the next one.
 - Kim et al. (ISMIR 2020) aligned 1,557 real mixes to their tracks and measured where DJs put

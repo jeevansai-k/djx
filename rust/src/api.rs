@@ -194,6 +194,13 @@ pub struct TransitionView {
     pub beatmatched: bool,
     pub overlap_secs: f64,
     pub key_score: f64,
+    /// Both cue points sit on detected phrase lines (before the slip offset). The phrases line
+    /// up while the slip is a multiple of `phrase_beats`.
+    pub phrase_cues: bool,
+    /// Incoming phrase length in beats.
+    pub phrase_beats: i32,
+    /// The outgoing track is mixed out where its outro starts.
+    pub outro_cue: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -518,6 +525,7 @@ fn timing(db: &Db, r: &TrackRow) -> Option<TrackTiming> {
         content_start: 0.0,
         content_end: r.duration_secs,
         profile: None,
+        phrases: None,
         play_start: 0.0,
         play_end: r.duration_secs,
     };
@@ -986,6 +994,9 @@ fn transition_view(db: &Db, playlist_id: i64, index: u32, spec: TransitionSpec, 
         beatmatched: geo.matched,
         overlap_secs: geo.duration_secs(),
         key_score: smart_reorder::camelot_score(&a.camelot, &b.camelot),
+        phrase_cues: geo.phrase_cues,
+        phrase_beats: geo.phrase_beats,
+        outro_cue: geo.outro_cue,
     })
 }
 

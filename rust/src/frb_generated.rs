@@ -2270,6 +2270,9 @@ impl SseDecode for crate::api::TransitionView {
         let mut var_beatmatched = <bool>::sse_decode(deserializer);
         let mut var_overlapSecs = <f64>::sse_decode(deserializer);
         let mut var_keyScore = <f64>::sse_decode(deserializer);
+        let mut var_phraseCues = <bool>::sse_decode(deserializer);
+        let mut var_phraseBeats = <i32>::sse_decode(deserializer);
+        let mut var_outroCue = <bool>::sse_decode(deserializer);
         return crate::api::TransitionView {
             playlist_id: var_playlistId,
             index: var_index,
@@ -2286,6 +2289,9 @@ impl SseDecode for crate::api::TransitionView {
             beatmatched: var_beatmatched,
             overlap_secs: var_overlapSecs,
             key_score: var_keyScore,
+            phrase_cues: var_phraseCues,
+            phrase_beats: var_phraseBeats,
+            outro_cue: var_outroCue,
         };
     }
 }
@@ -2830,6 +2836,9 @@ impl flutter_rust_bridge::IntoDart for crate::api::TransitionView {
             self.beatmatched.into_into_dart().into_dart(),
             self.overlap_secs.into_into_dart().into_dart(),
             self.key_score.into_into_dart().into_dart(),
+            self.phrase_cues.into_into_dart().into_dart(),
+            self.phrase_beats.into_into_dart().into_dart(),
+            self.outro_cue.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -3347,6 +3356,9 @@ impl SseEncode for crate::api::TransitionView {
         <bool>::sse_encode(self.beatmatched, serializer);
         <f64>::sse_encode(self.overlap_secs, serializer);
         <f64>::sse_encode(self.key_score, serializer);
+        <bool>::sse_encode(self.phrase_cues, serializer);
+        <i32>::sse_encode(self.phrase_beats, serializer);
+        <bool>::sse_encode(self.outro_cue, serializer);
     }
 }
 

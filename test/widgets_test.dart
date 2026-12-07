@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'package:djx/models/mix_models.dart';
+import 'package:djx/screens/transition_editor_screen.dart';
 import 'package:djx/src/rust/api.dart';
 import 'package:djx/theme/djx_theme.dart';
 import 'package:djx/widgets/automation_curve_layer.dart';
@@ -86,6 +87,21 @@ void main() {
   testWidgets('camelot badge renders its code', (tester) async {
     await tester.pumpWidget(host(const CamelotBadge('3B'), size: const Size(100, 40)));
     expect(find.text('3B'), findsOneWidget);
+  });
+
+  testWidgets('phrase status follows the slip', (tester) async {
+    Future<void> show(int offset) =>
+        tester.pumpWidget(host(PhraseStatus(phraseBeats: 32, offsetBeats: offset), size: const Size(300, 40)));
+    await show(0);
+    expect(find.text('Phrase-aligned'), findsOneWidget);
+    await show(32);
+    expect(find.text('Phrase-aligned'), findsOneWidget);
+    await show(2);
+    expect(find.text('Off phrase by 2 beats'), findsOneWidget);
+    await show(-1);
+    expect(find.text('Off phrase by 1 beat'), findsOneWidget);
+    await show(30);
+    expect(find.text('Off phrase by 2 beats'), findsOneWidget);
   });
 
   test('viewport maps beats and pixels both ways', () {

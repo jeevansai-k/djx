@@ -17,6 +17,7 @@ use std::sync::Arc;
 use crate::api::{CurveNode, DeckCurves, TransitionPreset, TransitionSpec};
 use crate::decoder::DecodedAudio;
 use crate::dsp_graph::{eval_curve, normalize_curve, DeckChain, DeckParams, Limiter, Wsola, NEUTRAL_EQ, NEUTRAL_FX, NEUTRAL_VOLUME};
+use crate::phrase::PhraseGrid;
 use crate::smart_reorder::{camelot_score, tempo_distance};
 
 pub const ALLOWED_BARS: [u32; 4] = [2, 4, 8, 16];
@@ -113,6 +114,8 @@ pub struct TrackTiming {
     pub content_start: f64,
     pub content_end: f64,
     pub profile: Option<Arc<EnergyProfile>>,
+    /// Phrase grid found in the music (needs `profile`).
+    pub phrases: Option<Arc<PhraseGrid>>,
     /// Playlist trim: only `play_start..play_end` of the source is heard.
     pub play_start: f64,
     pub play_end: f64,
@@ -146,13 +149,36 @@ impl TrackTiming {
         (self.content_start.max(self.play_start), self.content_end.min(self.play_end).max(self.play_start))
     }
 
-    /// Attach an energy profile and derive the content span from it.
+    /// Attach an energy profile and derive the content span and phrase grid from it.
     pub fn with_profile(mut self, profile: Arc<EnergyProfile>) -> Self {
         let (a, b) = profile.content_bounds(self.duration);
         self.content_start = a;
         self.content_end = b;
+        if self.period > 0.0 {
+            let db = self.downbeat_phase as i64;
+            let (mut low, mut total) = (Vec::new(), Vec::new());
+            let mut k = 0i64;
+            while self.beat_time(db + 4 * k + 4) <= self.duration + 1e-9 {
+                let (l, t) = profile.window(self.beat_time(db + 4 * k), self.beat_time(db + 4 * k + 4));
+                low.push(l);
+                total.push(t);
+                k += 1;
+            }
+            self.phrases = Some(Arc::new(PhraseGrid::detect(low, total)));
+        }
         self.profile = Some(profile);
         self
+    }
+
+    /// The phrase grid when the music clearly shows one.
+    pub fn phrase_grid(&self) -> Option<&PhraseGrid> {
+        self.phrases.as_deref().filter(|g| g.confident)
+    }
+
+    /// Bar index (from the first downbeat) of a beat, if the beat is a downbeat.
+    fn bar_of(&self, beat: i64) -> Option<usize> {
+        let d = beat - self.downbeat_phase as i64;
+        (d >= 0 && d % 4 == 0).then_some((d / 4) as usize)
     }
 
     /// Normalised (low, total) energy per bar for a mapping from master beats to source time.
@@ -202,43 +228,98 @@ pub fn tempo_match(out: &TrackTiming, inc: &TrackTiming) -> TempoMatch {
     }
 }
 
-/// Default outgoing cue (beat index): the latest phrase-aligned downbeat that lets the overlap
-/// finish before the outgoing track ends.
-pub fn default_out_cue_beat(out: &TrackTiming, bars: u32, not_before: f64) -> i64 {
+/// Where a transition starts in a track, and why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cue {
+    /// Beat index in the track.
+    pub beat: i64,
+    /// On a phrase line of the track's detected phrase grid.
+    pub phrase: bool,
+    /// The outgoing cue is the start of the track's outro (the quiet tail is skipped).
+    pub outro: bool,
+}
+
+/// Outgoing cue: where the overlap starts in the outgoing track.
+///
+/// With a detected phrase grid it sits on a phrase line: the start of the outro when the track
+/// ends in a quieter tail that never comes back (mixing out there keeps the energy up instead of
+/// playing a long drums-only outro solo), else the latest phrase line that lets the overlap end
+/// before the music does. Without one, the latest 8/4/1-bar line counted from the first downbeat.
+pub fn out_cue(out: &TrackTiming, bars: u32, not_before: f64) -> Cue {
     let nb = (bars * 4) as f64;
     // Finish the overlap where the music (or the trim) ends, not in a trailing silence / fade tail.
     let end = out.window().1.min(out.duration);
     let max_start = ((end - out.first_beat - (nb + 0.25) * out.period) / out.period).floor() as i64;
     let not_before = not_before.max(out.play_start);
     let min_start = ((not_before - out.first_beat) / out.period).ceil().max(0.0) as i64;
+    let plain = |beat: i64| Cue { beat, phrase: false, outro: false };
     if max_start <= min_start {
-        return min_start.max(0);
+        return plain(min_start.max(0));
     }
     let db = out.downbeat_phase as i64;
+    if let Some(g) = out.phrase_grid().filter(|_| max_start >= db) {
+        let first_bar = ((min_start - db).max(0) + 3) as usize / 4;
+        let last_bar = ((max_start - db) / 4) as usize;
+        // Bars that end before the music does.
+        let end_bar = (((end - out.beat_time(db)) / (4.0 * out.period)).floor().max(0.0) as usize).min(g.bars());
+        let lines = || (first_bar..=last_bar).filter(|&b| g.is_boundary(b));
+        // Outros longer than 64 bars are rare; do not cut more than that.
+        let outro = lines()
+            .filter(|&b| b + 64 >= end_bar)
+            .filter_map(|b| g.outro_drop(b, end_bar).map(|d| (b, d)))
+            .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+        if let Some((b, _)) = outro {
+            return Cue { beat: db + 4 * b as i64, phrase: true, outro: true };
+        }
+        if let Some(b) = lines().next_back() {
+            return Cue { beat: db + 4 * b as i64, phrase: true, outro: false };
+        }
+    }
     for (align, reach) in [(32i64, 64i64), (16, 48), (4, i64::MAX)] {
         if max_start < db {
             break;
         }
         let k = db + ((max_start - db) / align) * align;
         if k >= min_start && max_start - k <= reach {
-            return k;
+            return plain(k);
         }
     }
-    max_start
+    plain(max_start)
 }
 
-/// Incoming entry beat (before the user's slip offset): its first downbeat with music on it
-/// (a silent lead-in is skipped).
-pub fn default_in_start_beat(inc: &TrackTiming) -> i64 {
+/// Default outgoing cue beat (see [`out_cue`]).
+pub fn default_out_cue_beat(out: &TrackTiming, bars: u32, not_before: f64) -> i64 {
+    out_cue(out, bars, not_before).beat
+}
+
+/// Incoming entry (before the user's slip offset): the first phrase line with music on it when
+/// the track has a clear phrase grid (pickup bars before it are skipped so both tracks' phrases
+/// line up), else its first downbeat with music (a silent lead-in is skipped).
+pub fn in_start(inc: &TrackTiming) -> Cue {
     let mut k = inc.downbeat_phase as i64;
     let start = inc.window().0;
     let limit = if inc.play_start > 0.0 { inc.play_end } else { inc.duration * 0.5 };
-    if inc.period > 0.0 {
-        while inc.beat_time(k) < start - 0.25 * inc.period && inc.beat_time(k + 4) < limit {
-            k += 4;
+    if inc.period <= 0.0 {
+        return Cue { beat: k, phrase: false, outro: false };
+    }
+    while inc.beat_time(k) < start - 0.25 * inc.period && inc.beat_time(k + 4) < limit {
+        k += 4;
+    }
+    if let Some(g) = inc.phrase_grid() {
+        let first = inc.bar_of(k).unwrap_or(0);
+        if let Some(b) = (first..first + g.length).find(|&b| g.is_boundary(b)) {
+            let beat = inc.downbeat_phase as i64 + 4 * b as i64;
+            if inc.beat_time(beat + 4) < limit {
+                return Cue { beat, phrase: true, outro: false };
+            }
         }
     }
-    k
+    Cue { beat: k, phrase: false, outro: false }
+}
+
+/// Incoming entry beat (see [`in_start`]).
+pub fn default_in_start_beat(inc: &TrackTiming) -> i64 {
+    in_start(inc).beat
 }
 
 /// Resolved timing of one transition.
@@ -254,26 +335,42 @@ pub struct TransitionGeometry {
     pub bpm_start: f64,
     pub bpm_end: f64,
     pub matched: bool,
+    /// Both cue points sit on phrase lines (before any slip).
+    pub phrase_cues: bool,
+    /// Length of the incoming track's phrases in beats (32 when unknown).
+    pub phrase_beats: i32,
+    /// The outgoing track is mixed out at the start of its outro.
+    pub outro_cue: bool,
 }
 
 impl TransitionGeometry {
     pub fn new(out: &TrackTiming, inc: &TrackTiming, spec: &TransitionSpec, not_before: f64) -> Self {
         let bars = snap_bars(spec.bars);
         let tm = tempo_match(out, inc);
-        let out_cue_beat = default_out_cue_beat(out, bars, not_before);
-        let in_cue = inc.beat_time(default_in_start_beat(inc)) - spec.incoming_offset_beats as f64 * tm.in_period;
+        let oc = out_cue(out, bars, not_before);
+        let ic = in_start(inc);
+        let in_cue = inc.beat_time(ic.beat) - spec.incoming_offset_beats as f64 * tm.in_period;
         Self {
             bars,
             beats: (bars * 4) as f64,
-            out_cue_beat,
-            out_cue: out.beat_time(out_cue_beat),
+            out_cue_beat: oc.beat,
+            out_cue: out.beat_time(oc.beat),
             in_cue,
             p_out: out.period,
             p_in: tm.in_period,
             bpm_start: 60.0 / out.period,
             bpm_end: 60.0 / tm.in_period,
             matched: tm.matched,
+            phrase_cues: oc.phrase && ic.phrase,
+            phrase_beats: inc.phrase_grid().map_or(32, |g| 4 * g.length as i32),
+            outro_cue: oc.outro,
         }
+    }
+
+    /// Whether the two tracks' phrases line up with the incoming track slipped by `slip` beats
+    /// (a slip by whole bars keeps bar lines together but not phrase lines).
+    pub fn phrase_aligned(&self, slip: i32) -> bool {
+        self.phrase_cues && slip.rem_euclid(self.phrase_beats) == 0
     }
 
     pub fn bpm_at(&self, phi: f64) -> f64 {
@@ -1096,6 +1193,7 @@ pub(crate) mod tests {
             content_start: 0.0,
             content_end: duration,
             profile: None,
+            phrases: None,
             play_start: 0.0,
             play_end: duration,
         }
@@ -1273,6 +1371,104 @@ pub(crate) mod tests {
         assert_eq!((k - t.downbeat_phase as i64) % 4, 0, "still a downbeat");
         let cue = default_out_cue_beat(&t, 4, 0.0);
         assert!(t.beat_time(cue) + 16.0 * t.period <= 57.0 + 1e-9, "overlap ends before the trailing silence");
+    }
+
+    /// A track whose energy is set per bar (bar `k` starts at beat `downbeat_phase + 4k`; the
+    /// pickup before the first downbeat uses bar 0's level).
+    fn barred(bpm: f64, bars: usize, level: impl Fn(usize) -> (u8, u8)) -> TrackTiming {
+        let t = timing(bpm, 0.0, "8A");
+        let duration = t.beat_time(t.downbeat_phase as i64 + 4 * bars as i64) + 0.05;
+        let rate = 10.0;
+        let (mut low, mut mid) = (Vec::new(), Vec::new());
+        let bar0 = t.beat_time(t.downbeat_phase as i64);
+        for i in 0..(duration * rate) as usize {
+            let s = i as f64 / rate;
+            let k = (((s - bar0) / (4.0 * t.period)).floor().max(0.0) as usize).min(bars - 1);
+            let (l, tot) = level(k);
+            low.push(l);
+            mid.push(((3 * tot as u32).saturating_sub(l as u32) / 2).min(255) as u8);
+        }
+        let p = Arc::new(EnergyProfile::from_peaks(rate, &low, &mid, &mid));
+        TrackTiming { duration, content_end: duration, play_end: duration, ..t }.with_profile(p)
+    }
+
+    const FULL: (u8, u8) = (200, 170);
+    const STRIPPED: (u8, u8) = (30, 90);
+    const QUIET: (u8, u8) = (40, 50);
+
+    /// Two-bar pickup, then 8-bar phrases from bar `offset` alternating full / stripped, ending
+    /// on a full phrase (no outro).
+    fn phrased_track(bpm: f64, offset: usize, bars: usize) -> TrackTiming {
+        barred(bpm, bars, |k| if k < offset || ((k - offset) / 8) % 2 == 1 { STRIPPED } else { FULL })
+    }
+
+    #[test]
+    fn out_cue_sits_on_the_detected_phrase_grid() {
+        // Phrases start at bar 3; 107 bars, the last phrase (99..107) is full.
+        let t = phrased_track(120.0, 3, 107);
+        let g = t.phrase_grid().expect("phrase grid");
+        assert_eq!((g.length, g.offset), (8, 3));
+        let cue = out_cue(&t, 4, 0.0);
+        assert!(cue.phrase && !cue.outro, "{cue:?}");
+        let bar = t.bar_of(cue.beat).unwrap();
+        assert_eq!(bar % 8, 3, "on a phrase line, bar {bar}");
+        // The latest phrase line that still fits the 4-bar overlap.
+        assert_eq!(bar, 99);
+        assert!(t.beat_time(cue.beat + 16) <= t.window().1);
+        // Without a phrase grid the old 8-bar-from-first-downbeat rule applies.
+        let plain = TrackTiming { phrases: None, ..t.clone() };
+        let old = out_cue(&plain, 4, 0.0);
+        assert!(!old.phrase);
+        assert_eq!(plain.bar_of(old.beat).unwrap() % 8, 0);
+    }
+
+    #[test]
+    fn out_cue_mixes_out_at_the_outro() {
+        // Full music with breakdowns at bars 24 and 48, then a 16-bar quiet outro from bar 80.
+        let t = barred(124.0, 96, |k| match k {
+            24..=31 | 48..=55 => STRIPPED,
+            80.. => QUIET,
+            _ => FULL,
+        });
+        assert_eq!(t.phrase_grid().map(|g| (g.length, g.offset)), Some((8, 0)));
+        let cue = out_cue(&t, 4, 0.0);
+        assert!(cue.outro && cue.phrase, "{cue:?}");
+        assert_eq!(t.bar_of(cue.beat), Some(80), "the outro start, not the end of the outro");
+        // An overlap longer than the outro still has to fit, so 16 bars start earlier, on a line.
+        let long = out_cue(&t, 16, 0.0);
+        assert!(long.phrase);
+        assert!(t.beat_time(long.beat + 64) <= t.window().1);
+        // A trim that ends before the outro is respected.
+        let trimmed = t.clone().with_trim(0.0, t.beat_time(t.downbeat_phase as i64 + 4 * 60));
+        let tc = out_cue(&trimmed, 4, 0.0);
+        assert!(!tc.outro);
+        assert!(trimmed.beat_time(tc.beat + 16) <= trimmed.window().1 + 1e-9);
+    }
+
+    #[test]
+    fn incoming_enters_on_its_first_phrase_line() {
+        let out = phrased_track(124.0, 3, 107);
+        // Two pickup bars before the first phrase.
+        let inc = phrased_track(124.0, 2, 96);
+        let start = in_start(&inc);
+        assert!(start.phrase);
+        assert_eq!(inc.bar_of(start.beat), Some(2), "pickup bars skipped");
+        let spec = build_spec(TransitionPreset::Auto, &out, &inc, 4, 0);
+        let g = TransitionGeometry::new(&out, &inc, &spec, 0.0);
+        assert!(g.phrase_aligned(0));
+        assert!((g.in_cue - inc.beat_time(start.beat)).abs() < 1e-12);
+        // Slipping by a beat keeps the beat grid but breaks phrase alignment; a whole phrase
+        // (32 beats) keeps it.
+        for (slip, aligned) in [(1, false), (4, false), (32, true)] {
+            let s = TransitionSpec { incoming_offset_beats: slip, ..spec.clone() };
+            assert_eq!(TransitionGeometry::new(&out, &inc, &s, 0.0).phrase_aligned(slip), aligned, "slip {slip}");
+        }
+        // No phrase grid: first downbeat with music, not phrase-aligned.
+        let flat = barred(124.0, 96, |_| FULL);
+        assert!(flat.phrase_grid().is_none());
+        assert_eq!(in_start(&flat).beat, flat.downbeat_phase as i64);
+        let g = TransitionGeometry::new(&out, &flat, &build_spec(TransitionPreset::Auto, &out, &flat, 4, 0), 0.0);
+        assert!(!g.phrase_aligned(0));
     }
 
     #[test]
